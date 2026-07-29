@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --cluster=smp
-#SBATCH --partition=high-mem
+#SBATCH --partition=smp
 #SBATCH --job-name=plots
 #SBATCH --error=/ix1/pmayo/outfiles/out_%A.out 
 #SBATCH --output=/ix1/pmayo/outfiles/out_%A.out

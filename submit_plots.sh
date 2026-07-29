@@ -67,18 +67,18 @@ echo "======================================================"
 
 ########################
 
-#echo "Plotting RF Maps per cluster........................"
-#matlab -nodisplay <<EOF
-#addpath(genpath('matlab'));
-#addpath(genpath('$HELPERS_PATH'));
-#fprintf('Running ia_rfMaps for $1\n');
-#ia_rfMaps('$DATA_PATH', ...
-#    'PROBE_INDEX', $PROBE_ID, ...
-#    'FIG_PATH', '$FIG_PATH', ...
-#    'JOB_ID', str2double(getenv('SLURM_ARRAY_TASK_ID')),...
-#    'N_CHUNKS', str2double(getenv('SLURM_ARRAY_TASK_COUNT')));
-#exit
-#EOF
+echo "Plotting RF Maps per cluster........................"
+matlab -nodisplay <<EOF
+addpath(genpath('matlab'));
+addpath(genpath('$HELPERS_PATH'));
+fprintf('Running ia_rfMaps for $1\n');
+ia_rfMaps('$DATA_PATH', ...
+    'PROBE_INDEX', $PROBE_ID, ...
+    'FIG_PATH', '$FIG_PATH', ...
+    'JOB_ID', str2double(getenv('SLURM_ARRAY_TASK_ID')),...
+    'N_CHUNKS', str2double(getenv('SLURM_ARRAY_TASK_COUNT')));
+exit
+EOF
 
 ########################
 
