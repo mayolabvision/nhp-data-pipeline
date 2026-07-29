@@ -275,100 +275,112 @@ class NeuropixelProfile(RecordingProfile):
         print(f"===================================================================")
 
     def postprocessing(self):
-        print(f"Loading in preprocessed recording......................")
-        recording = load(self.preprocess_path / 'output')
-        if self.protocol.get('shake_trimming'):
-            self.crop_endSec = detect_motion_cutoffs(recording, self)
-            Fs = recording.get_sampling_frequency()
-            recording = recording.frame_slice(start_frame=0, end_frame=self.crop_endSec*Fs) 
+        if self.protocol.get('postprocessing'):
+            print(f"Loading in preprocessed recording......................")
+            recording = load(self.preprocess_path / 'output')
+            if self.protocol.get('shake_trimming'):
+                self.crop_endSec = detect_motion_cutoffs(recording, self)
+                Fs = recording.get_sampling_frequency()
+                recording = recording.frame_slice(start_frame=0, end_frame=self.crop_endSec*Fs)
 
-        print(f"Loading in sorting outputs......................")
-        sorting = load(self.sorter_path)
+            print(f"Loading in sorting outputs......................")
+            sorting = load(self.sorter_path)
 
-        print(f"Postprocessing sorted recording......................")
-        if not self.analyzer_path.is_dir():
-            analyzer = create_sorting_analyzer(sorting=sorting, recording=recording, format="binary_folder", sparse=True,
-                                               return_in_uV=True, folder=self.analyzer_path)
-            print(f"✓ Postprocessing sorting_analyzer saved: {self.analyzer_path}")
+            print(f"Postprocessing sorted recording......................")
+            if not self.analyzer_path.is_dir():
+                analyzer = create_sorting_analyzer(sorting=sorting, recording=recording, format="binary_folder", sparse=True,
+                                                   return_in_uV=True, folder=self.analyzer_path)
+                print(f"✓ Postprocessing sorting_analyzer saved: {self.analyzer_path}")
+            else:
+                analyzer = load_sorting_analyzer(self.analyzer_path)
+                print("sorting_analyzer already exists, loading in extensions")
+
+            extensions_dir = self.analyzer_path / "extensions"
+            extensions_dir.mkdir(parents=True, exist_ok=True)
+            extensions_to_run = find_missing_extensions(extensions_dir, self.protocol["postprocessing"])
+            if extensions_to_run:
+                cpus = int(os.environ.get("SLURM_CPUS_PER_TASK", "8"))
+                job_kwargs = dict(n_jobs=int(cpus - 1), chunk_duration='1s', progress_bar=True)
+
+                analyzer.compute(extensions_to_run, **job_kwargs)
+
+                save_params(self.analyzer_path / "params.json", self.protocol['postprocessing'])
+                print("✓ Extensions ran:", extensions_to_run)
+            else:
+                print("all postprocessing extensions have already been ran")
+
         else:
-            analyzer = load_sorting_analyzer(self.analyzer_path)
-            print("sorting_analyzer already exists, loading in extensions")
+            print(f"===================================================================")
+            print("Postprocessing is disabled, skipping this step")
+            print(f"===================================================================")
 
-        extensions_dir = self.analyzer_path / "extensions"
-        extensions_dir.mkdir(parents=True, exist_ok=True)
-        extensions_to_run = find_missing_extensions(extensions_dir, self.protocol["postprocessing"]) 
-        if extensions_to_run:
-            cpus = int(os.environ.get("SLURM_CPUS_PER_TASK", "8"))
-            job_kwargs = dict(n_jobs=int(cpus - 1), chunk_duration='1s', progress_bar=True)
-            
-            analyzer.compute(extensions_to_run, **job_kwargs)
-            
-            save_params(self.analyzer_path / "params.json", self.protocol['postprocessing'])
-            print("✓ Extensions ran:", extensions_to_run)
-        else:
-            print("all postprocessing extensions have already been ran")
-        
         print(f"===================================================================")
         print("~~~~~~~~~~~~~~PIPELINE STAGE 4: POSTPROCESSING COMPLETE~~~~~~~~~~~~~")
         print(f"===================================================================")
 
     def quality_metrics(self):
-        print(f"Loading in sorting analyzer......................")
-        analyzer = load_sorting_analyzer(self.analyzer_path)
+        if self.protocol.get('quality_metrics'):
+            print(f"Loading in sorting analyzer......................")
+            analyzer = load_sorting_analyzer(self.analyzer_path)
 
-        if not (Path(self.metrics_path) / "cluster_metrics.csv").is_file(): 
-            print(f"Computing quality metrics......................")
-            metrics = compute_quality_metrics(
-                    analyzer,
-                    metric_names=list(self.protocol['quality_metrics'].keys()),
-                    metric_params=self.protocol['quality_metrics'])
-           
-            metrics["sess_name"] = self.metadata["sess_name"]
-            metrics["monkey"] = self.metadata["monkey"]
-            metrics["experimenter"] = self.metadata["experimenter"]
-            metrics["probe_id"] = self.probe_id
-            metrics["cluster_id"] = metrics.index
-            for key in ["probe_label", "probe_type", "probe_config",
-                        "hardware_config", "probe_depth_mm", "probe_gridHole"]:
-                value = self.metadata[key][self.probe_id]
-                metrics[key] = [value] * len(metrics)        
+            if not (Path(self.metrics_path) / "cluster_metrics.csv").is_file():
+                print(f"Computing quality metrics......................")
+                metrics = compute_quality_metrics(
+                        analyzer,
+                        metric_names=list(self.protocol['quality_metrics'].keys()),
+                        metric_params=self.protocol['quality_metrics'])
 
-            # Specify the order you want
-            if self.protocol['sorting']['sorter_name'] == 'kilosort4':
-                metrics["best_channel"] = get_best_channels(self.sorter_path / 'sorter_output')
-                new_cols = ["sess_name","monkey","experimenter","probe_id","cluster_id","best_channel","probe_label","probe_type","probe_config",
-                            "hardware_config","probe_depth_mm","probe_gridHole"]
+                metrics["sess_name"] = self.metadata["sess_name"]
+                metrics["monkey"] = self.metadata["monkey"]
+                metrics["experimenter"] = self.metadata["experimenter"]
+                metrics["probe_id"] = self.probe_id
+                metrics["cluster_id"] = metrics.index
+                for key in ["probe_label", "probe_type", "probe_config",
+                            "hardware_config", "probe_depth_mm", "probe_gridHole"]:
+                    value = self.metadata[key][self.probe_id]
+                    metrics[key] = [value] * len(metrics)
+
+                # Specify the order you want
+                if self.protocol['sorting']['sorter_name'] == 'kilosort4':
+                    metrics["best_channel"] = get_best_channels(self.sorter_path / 'sorter_output')
+                    new_cols = ["sess_name","monkey","experimenter","probe_id","cluster_id","best_channel","probe_label","probe_type","probe_config",
+                                "hardware_config","probe_depth_mm","probe_gridHole"]
+                else:
+                    new_cols = ["sess_name","monkey","experimenter","probe_id","cluster_id","probe_label","probe_type","probe_config",
+                                "hardware_config","probe_depth_mm","probe_gridHole"]
+                metrics = metrics[new_cols + [col for col in metrics.columns if col not in new_cols]]
+                metrics = add_extension_arrays_to_metrics(self.analyzer_path / "extensions", metrics)
+
+                mean_wfs = get_mean_waveforms(analyzer)
+                metrics['mean_waveform'] = [
+                    mean_wfs.get(unit_id, np.array([]))
+                    for unit_id in metrics['cluster_id']
+                ]
+
+                mean_tmpls = get_mean_templates(analyzer)
+                metrics['mean_template'] = [
+                    mean_tmpls.get(unit_id, np.array([]))
+                    for unit_id in metrics['cluster_id']
+                ]
+                print("✓ Waveforms and templates for each unit pulled.")
+
+                save_params(self.metrics_path / "params.json", self.protocol['quality_metrics'])
+                metrics.to_csv(self.metrics_path / 'cluster_metrics.csv', index=False)
+                print("✓ Quality metrics calculated.")
             else:
-                new_cols = ["sess_name","monkey","experimenter","probe_id","cluster_id","probe_label","probe_type","probe_config",
-                            "hardware_config","probe_depth_mm","probe_gridHole"]
-            metrics = metrics[new_cols + [col for col in metrics.columns if col not in new_cols]]
-            metrics = add_extension_arrays_to_metrics(self.analyzer_path / "extensions", metrics)
+                metrics = pd.read_csv(Path(self.metrics_path) / "cluster_metrics.csv")
+                print("cluster_metrics already exists, loading in df")
 
-            mean_wfs = get_mean_waveforms(analyzer)
-            metrics['mean_waveform'] = [
-                mean_wfs.get(unit_id, np.array([]))
-                for unit_id in metrics['cluster_id']
-            ]
+            #print(f"Plotting analyzer summary and metrics......................")
+            #if not (Path(self.figs_path) / "analyzer_summary.png").is_file():
+            #    plot_analyzer_sess(analyzer, metrics, self)
+            #    print(f"===== analyzer session summary plotted =====")
 
-            mean_tmpls = get_mean_templates(analyzer)
-            metrics['mean_template'] = [
-                mean_tmpls.get(unit_id, np.array([]))
-                for unit_id in metrics['cluster_id']
-            ]
-            print("✓ Waveforms and templates for each unit pulled.")
-
-            save_params(self.metrics_path / "params.json", self.protocol['quality_metrics'])
-            metrics.to_csv(self.metrics_path / 'cluster_metrics.csv', index=False)
-            print("✓ Quality metrics calculated.")
         else:
-            metrics = pd.read_csv(Path(self.metrics_path) / "cluster_metrics.csv")      
-            print("cluster_metrics already exists, loading in df")
+            print(f"===================================================================")
+            print("Quality metrics is disabled, skipping this step")
+            print(f"===================================================================")
 
-        #print(f"Plotting analyzer summary and metrics......................")
-        #if not (Path(self.figs_path) / "analyzer_summary.png").is_file(): 
-        #    plot_analyzer_sess(analyzer, metrics, self) 
-        #    print(f"===== analyzer session summary plotted =====")
-        
         print(f"===================================================================")
         print("~~~~~~~~~~~~~PIPELINE STAGE 5: QUALITY METRICS CALCULATED~~~~~~~~~~~")
         print(f"===================================================================")
