@@ -5,6 +5,7 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 from pathlib import Path
 import numpy as np
 import pandas as pd
+import math
 from scipy.signal import savgol_filter
 from scipy.ndimage import gaussian_filter1d
 
@@ -137,6 +138,17 @@ def run_motion_correction(raw_recording, protocol, preprocess_path):
         pp_recording1 = apply_preprocessing_pipeline(raw_recording, protocol['motion_correction']['preprocessing'])
 
         peaks, peak_locations = load_or_compute_peaks(preprocess_path, pp_recording1, protocol['motion_correction'])
+
+        if (protocol['motion_correction']['estimate_motion_kwargs']).get('win_scale_um') == 666:
+            prb = raw_recording.get_probe().to_dataframe()
+            prb = prb.sort_values('y')
+            yp = np.diff(prb.y.values)
+            ypitch = float(yp[yp > 0].min())
+            print(f"ypitch = {ypitch} um")
+            
+            win_scale_um = math.ceil((prb.y.values.max() - prb.y.values.min()) / 2)
+            protocol['motion_correction']['estimate_motion_kwargs']['win_scale_um'] = win_scale_um
+            print(f"win_scale_um = {win_scale_um} um")
 
         motion_object = estimate_motion(
                             recording=pp_recording1,

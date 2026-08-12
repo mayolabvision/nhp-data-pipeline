@@ -261,7 +261,7 @@ class NeuropixelProfile(RecordingProfile):
                                  verbose=True, save_preprocessed_copy=False, docker_image=False,
                                  clear_cache=True, remove_existing_folder=True, **custom_sorter_params)
             
-            save_params(self.data_path / "sorting" / self.full_hash / "params.json", 
+            save_params(self.sorter_path / "params.json", 
                             self.protocol)
             
             convert_npy_to_mat(self.sorter_path / 'sorter_output')

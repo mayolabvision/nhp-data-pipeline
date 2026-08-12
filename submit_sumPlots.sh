@@ -1,12 +1,12 @@
 #!/bin/bash -l
 #SBATCH --cluster=smp
-#SBATCH --partition=smp
+#SBATCH --partition=high-mem
 #SBATCH --job-name=plots
 #SBATCH --error=/ix1/pmayo/outfiles/out_%A.out 
 #SBATCH --output=/ix1/pmayo/outfiles/out_%A.out
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=32
 #SBATCH --mail-type=fail
 #SBATCH --mail-user=knoneman@pitt.edu
 #SBATCH --time=0-02:59:59
@@ -26,7 +26,7 @@ RAW_DATA_PATH=$(python -c "import config; print(config.RAW_DATA_PATH)")
 echo "======================================================"
 
 SESSION="${1}"
-PROTOCOL="${3:-np-ks4}"
+PROTOCOL="${2:-np-ks4}"
 
 echo "SESSION    =  $SESSION"
 echo "PROTOCOL   =  $PROTOCOL"
@@ -40,14 +40,15 @@ echo "Retrieving protocol path........................"
 RESULT=$($CONDA_PREFIX/bin/python -c "
 from main_pipeline import profile_to_mat
 
-sorter_path, short_path = profile_to_mat('${SESSION}', protocol='${PROTOCOL}.json')
-print(sorter_path, short_path)
+sorter_hash, short_hash = profile_to_mat('${SESSION}', protocol='${PROTOCOL}.json')
+print(sorter_hash, short_hash)
 ")
 
 SORTER_HASH=$(echo "$RESULT" | awk '{print $1}')
 SHORT_HASH=$(echo "$RESULT" | awk '{print $2}')
 
 echo "SORTER_HASH = '$SORTER_HASH'"
+echo "SHORT_HASH = '$SHORT_HASH'"
 echo "======================================================"
 
 DATA_PATH="${RAW_DATA_PATH}/${SESSION}/tables/${SESSION}-${SHORT_HASH}.mat"

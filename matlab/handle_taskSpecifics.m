@@ -28,7 +28,7 @@ task_nicknames = { ...
     'purs', {'pursuit_task'}; ...
     'fstm', {'fixAndStim'}; ...
     'rfsa', {'dirmemAndRFmap'}; ...
-    'purf', {'pursuitAndRFmap'}; ...
+    'rfpu', {'pursuitAndRFmap'}; ...
     'cfix', {'onlyFixationAndCircularVis'}; ...
     'oflu', {'onlyFixationAndLuminance'}; ...
     'absp', {'ANIblocked_pursuitsacc'}; ...
@@ -104,6 +104,87 @@ case 'rfmp'
         num2cell(detect_saccades(v(:, f(1):end)) + f(1), 2), ...
         tbl.eyeVel(validRows), tbl.FIXATE(validRows), 'uni', 0);
 
+%---------------------------------------- dirmem_withhelp + RFmap ----------------------------------------%
+case 'rfsa'
+    tbl = expandConditionText(tbl);
+
+    if ~ismember('angle', tbl.Properties.VariableNames)
+        tbl.angle = cellfun(@(q) q.angle, {tbl.params.block}.', 'uni', 1);
+        tbl.angle(tbl.result=='NaN') = NaN;
+    end
+
+    if ~ismember('distance', tbl.Properties.VariableNames)
+        tbl.distance = cellfun(@(q) q.distance, {tbl.params.block}.', 'uni', 1);
+        tbl.distance(tbl.result=='NaN') = NaN;
+    end
+    tbl = movevars(tbl,{'distance','angle'},'After','time_sec');
+    tbl.distance = cellfun(@(q) round(pix2deg(q,tbl(1,:).params.block.screenDistance,tbl(1,:).params.block.pixPerCM)), num2cell(tbl.distance), 'uni', 1);
+
+    tbl.saccades = cell(height(tbl), 1);
+    validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
+    tbl.saccades(validRows) = cellfun(@(v,f) ...
+        num2cell(detect_saccades(v(:, f(1):end)) + f(1), 2), ...
+        tbl.eyeVel(validRows), tbl.FIXATE(validRows), 'uni', 0);
+
+    [~,rVel] = cellfun(@(q) cart2pol(q(1,:),q(2,:)), tbl.eyeVel, 'uni', 0);
+
+    tbl.saccadeOnset = nan(height(tbl),1); tbl.saccadeOffset = nan(height(tbl),1); tbl.saccadeLatency = nan(height(tbl),1);
+    for t = 1:height(tbl)
+        if isequal(tbl.result(t),'CORRECT')
+            x = cellfun(@(q) q(1), tbl.saccades{t}, 'uni', 1) - tbl.SACCADE(t);
+            x(x>0)=NaN;
+            [~,m] = min(abs(x));
+
+            tbl.saccadeOnset(t) = tbl.saccades{t}{m}(1);
+            tbl.saccadeOffset(t) = tbl.saccades{t}{m}(2);
+
+            eyeSac = rVel{t}(tbl.saccadeOnset(t):tbl.saccadeOnset(t)+200);
+            [~,idx] = max(eyeSac);
+            eyeSac(idx:end) = NaN;
+            saccadeOnset2 = tbl.saccadeOnset(t)+(find(diff(eyeSac)<0,1,'last')+1);
+            if ~isempty(saccadeOnset2)
+                tbl.saccadeOnset(t) = tbl.saccadeOnset(t)+(find(diff(eyeSac)<0,1,'last')+1);
+            end
+
+            tbl.saccadeLatency(t) = tbl.saccadeOnset(t) - tbl.FIX_OFF{t};
+        end
+    end
+
+    % Det if first saccade out of fixation window landed in targ win
+    inTargets = nan(height(tbl),1);
+    [dThetas,dRhos,dists] = deal(cell(height(tbl),1));
+    for t = 1:height(tbl)
+        if isequal(tbl.result(t),'CORRECT')
+            % radial position of eye at s
+            if (tbl.saccadeOffset(t) + 50) > size(tbl.eyePos{t}, 2)
+                continue
+            end
+
+            [theta_eye, rho_eye] = cart2pol(tbl.eyePos{t}(1,tbl.saccadeOffset(t)+50),tbl.eyePos{t}(2,tbl.saccadeOffset(t)+50));
+            rho_targ = tbl.distance(t);
+            theta_targ = deg2rad(tbl.angle(t));
+            r_window = pix2deg(tbl.params(t).block.targWinRad,tbl.params(t).block.screenDistance,tbl.params(t).block.pixPerCM);
+
+            theta_eye = mod(theta_eye, 2*pi);
+            theta_targ = mod(theta_targ, 2*pi);
+
+            % Signed difference: positive = clockwise
+            dThetas{t} = rad2deg(- (mod(theta_eye - theta_targ + pi, 2*pi) - pi));
+            dRhos{t} = rho_eye-rho_targ;
+
+            % Compute distance using law of cosines
+            dist = sqrt(rho_eye.^2 + rho_targ^2 - 2*rho_eye*rho_targ.*cos(theta_eye - theta_targ));
+            dists{t} = dist;
+
+            % Logical array: true if eye is inside target window
+            inTargets(t) = dist <= r_window;
+        end
+    end
+
+    tbl.saccadeOffset_dTheta = dThetas;
+    tbl.saccadeOffset_dRho = dRhos;
+    tbl.saccadeOffset_dist = dists;
+
 %---------------------------------------- dirmem_withhelp ----------------------------------------%
 case 'mdir'
     tbl = expandConditionText(tbl);
@@ -111,7 +192,7 @@ case 'mdir'
     tbl(:, 'MEM_GUIDED_SACC') = [];
 
     if ~ismember('angle', tbl.Properties.VariableNames)
-        tbl.angle = cellfun(@(q) q.distance, {tbl.params.block}.', 'uni', 1);
+        tbl.angle = cellfun(@(q) q.angle, {tbl.params.block}.', 'uni', 1);
         tbl.angle(tbl.result=='NaN') = NaN;
     end
 
@@ -193,6 +274,46 @@ case 'mdir'
     tbl.saccadeOffset_dTheta = dThetas;
     tbl.saccadeOffset_dRho = dRhos;
     tbl.saccadeOffset_dist = dists;
+
+%---------------------------------------- pursuit + RFmap ----------------------------------------%
+case 'rfpu'
+    tbl = expandConditionText(tbl);
+
+    % Define the columns to replace and their new names
+    cols_to_replace = {'TARG_ON', 'PURSUIT_TARG', 'TARG_OFF', 'pursuitSpeed'};
+    new_names = {'PURSUIT_TARG_ON', 'PURSUIT_TARG_ON', 'PURSUIT_TARG_OFF', 'speed'};
+
+    % Loop through each column to check and replace
+    for i = 1:numel(cols_to_replace)
+        if ismember(cols_to_replace{i}, tbl.Properties.VariableNames)
+            tbl.Properties.VariableNames{ismember(tbl.Properties.VariableNames, cols_to_replace{i})} = new_names{i};
+        end
+    end
+
+    if ~ismember('speed',tbl.Properties.VariableNames)
+        tbl.speed = repmat(tbl(1,:).params.block.pursuitSpeed,height(tbl),1);
+    end
+    if ~ismember('angle',tbl.Properties.VariableNames)
+        tbl.angle = repmat(tbl(1,:).params.block.angle,height(tbl),1);
+    end
+    if ~ismember('jump',tbl.Properties.VariableNames)
+        if isfield(tbl(1,:).params.block,'jump')
+            tbl.jump = repmat(tbl(1,:).params.block.jump,height(tbl),1);
+        else
+            tbl.jump = zeros(height(tbl),1);
+        end
+    end
+    tbl = movevars(tbl,{'angle','speed','jump'},'After','time_sec');
+
+    tbl.saccades = cell(height(tbl), 1);
+    validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
+    tbl.saccades(validRows) = cellfun(@(v,f) ...
+        num2cell(detect_saccades(v(:, f(1):end), 'VEL_THRESH', 30, 'ACC_THRESH', 500) + f(1), 2), ...
+        tbl.eyeVel(validRows), tbl.FIXATE(validRows), 'uni', 0);
+
+    [pursuitOnset, pursuitLatency] = cellfun(@(u,v,w) detect_pursuitOnset(u, v, w, 'PLOT_TRACES', false), tbl.eyeVel, num2cell(tbl.PURSUIT_TARG_ON), num2cell(tbl.speed), 'uni', 1);
+    tbl.pursuitOnset = pursuitOnset;
+    tbl.pursuitLatency = pursuitLatency;
 
 %---------------------------------------- pursuit_task ----------------------------------------%
 case 'purs'
