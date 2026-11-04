@@ -117,7 +117,7 @@ case 'rfsa'
         tbl.distance = cellfun(@(q) q.distance, {tbl.params.block}.', 'uni', 1);
         tbl.distance(tbl.result=='NaN') = NaN;
     end
-    tbl = movevars(tbl,{'distance','angle'},'After','time_sec');
+    tbl = movevars(tbl,{'distance','angle'},'After','block');
     tbl.distance = cellfun(@(q) round(pix2deg(q,tbl(1,:).params.block.screenDistance,tbl(1,:).params.block.pixPerCM)), num2cell(tbl.distance), 'uni', 1);
 
     tbl.saccades = cell(height(tbl), 1);
@@ -200,7 +200,7 @@ case 'mdir'
         tbl.distance = cellfun(@(q) q.distance, {tbl.params.block}.', 'uni', 1);
         tbl.distance(tbl.result=='NaN') = NaN;
     end
-    tbl = movevars(tbl,{'distance','angle'},'After','time_sec');
+    tbl = movevars(tbl,{'distance','angle'},'After','block');
     tbl.distance = cellfun(@(q) round(pix2deg(q,tbl(1,:).params.block.screenDistance,tbl(1,:).params.block.pixPerCM)), num2cell(tbl.distance), 'uni', 1);
 
     if all(ismember({'targetOnsetDelay', 'delay'}, tbl.Properties.VariableNames))
@@ -303,7 +303,7 @@ case 'rfpu'
             tbl.jump = zeros(height(tbl),1);
         end
     end
-    tbl = movevars(tbl,{'angle','speed','jump'},'After','time_sec');
+    tbl = movevars(tbl,{'angle','speed','jump'},'After','block');
 
     tbl.saccades = cell(height(tbl), 1);
     validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
@@ -343,7 +343,7 @@ case 'purs'
             tbl.jump = zeros(height(tbl),1);
         end
     end
-    tbl = movevars(tbl,{'angle','speed','jump'},'After','time_sec');
+    tbl = movevars(tbl,{'angle','speed','jump'},'After','block');
 
     tbl.saccades = cell(height(tbl), 1);
     validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
@@ -448,7 +448,7 @@ case 'absp'
             tbl.pursuitLatency(row) = pursuitLatency;
         end
     end
-    tbl = movevars(tbl,{'angle','distance','speed','jump','crossingTime'},'After','time_sec');
+    tbl = movevars(tbl,{'angle','distance','speed','jump','crossingTime'},'After','block');
     tbl = movevars(tbl,{'params','eyedata','pupil','diode','eyePos','eyeVel','eyeAcc'},'After','pursuitLatency');
 
 otherwise % all other tasks, not defined here

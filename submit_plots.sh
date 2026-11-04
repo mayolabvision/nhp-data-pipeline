@@ -67,23 +67,23 @@ echo "======================================================"
 
 ########################
 
-ALIGN_TO="TARG_ON"
-TIME_BIN="-400,0"
-
-echo "Plotting RF Maps per cluster........................"
-matlab -nodisplay <<EOF
-addpath(genpath('matlab'));
-addpath(genpath('$HELPERS_PATH'));
-fprintf('Running ia_rfmpStim_RFMap for $1\n');
-ia_rfmpStim_RFMap('$DATA_PATH', ...
-    'PROBE_INDEX', $PROBE_ID, ...
-    'FIG_PATH', '$FIG_PATH', ...
-    'ALIGN_TO', '$ALIGN_TO', ...
-    'TIME_BIN', [$TIME_BIN], ...
-    'JOB_ID', str2double(getenv('SLURM_ARRAY_TASK_ID')),...
-    'N_CHUNKS', str2double(getenv('SLURM_ARRAY_TASK_COUNT')));
-exit
-EOF
+#ALIGN_TO="PURSUIT_TARG_ON"
+#TIME_BIN="-400,0"
+#
+#echo "Plotting RF Maps per cluster........................"
+#matlab -nodisplay <<EOF
+#addpath(genpath('matlab'));
+#addpath(genpath('$HELPERS_PATH'));
+#fprintf('Running ia_rfmpStim_RFMap for $1\n');
+#ia_rfmpStim_RFMap('$DATA_PATH', ...
+#    'PROBE_INDEX', $PROBE_ID, ...
+#    'FIG_PATH', '$FIG_PATH', ...
+#    'ALIGN_TO', '$ALIGN_TO', ...
+#    'TIME_BIN', [$TIME_BIN], ...
+#    'JOB_ID', str2double(getenv('SLURM_ARRAY_TASK_ID')),...
+#    'N_CHUNKS', str2double(getenv('SLURM_ARRAY_TASK_COUNT')));
+#exit
+#EOF
 
 ########################
 
@@ -101,39 +101,39 @@ EOF
 #EOF
 #
 #########################
-#
-#echo "Plotting MDIR rasters per cluster........................"
-#ALIGN="stim"
-#echo "ALIGN: $ALIGN"
-## First MATLAB call: run process_NeuropixRecording_KKN
-#matlab -nodisplay <<EOF
-#addpath(genpath('matlab'));
-#addpath(genpath('$HELPERS_PATH'));
-#fprintf('Running ia_mdirRasters for $1\n');
-#ia_mdirRasters('$DATA_PATH', ...
-#    'PROBE_INDEX', $PROBE_ID, ...
-#    'ALIGN', '$ALIGN', ...
-#    'FIG_PATH', '$FIG_PATH', ...
-#    'JOB_ID', str2double(getenv('SLURM_ARRAY_TASK_ID')), ...
-#    'N_CHUNKS', str2double(getenv('SLURM_ARRAY_TASK_COUNT')));
-#exit
-#EOF
-#
-#ALIGN="sacc"
-#echo "ALIGN: $ALIGN"
-## First MATLAB call: run process_NeuropixRecording_KKN
-#matlab -nodisplay <<EOF
-#addpath(genpath('matlab'));
-#addpath(genpath('$HELPERS_PATH'));
-#fprintf('Running ia_mdirRasters for $1\n');
-#ia_mdirRasters('$DATA_PATH', ...
-#    'PROBE_INDEX', $PROBE_ID, ...
-#    'ALIGN', '$ALIGN', ...
-#    'FIG_PATH', '$FIG_PATH', ...
-#    'JOB_ID', str2double(getenv('SLURM_ARRAY_TASK_ID')), ...
-#    'N_CHUNKS', str2double(getenv('SLURM_ARRAY_TASK_COUNT')));
-#exit
-#EOF
+
+echo "Plotting MDIR rasters per cluster........................"
+ALIGN="stim"
+echo "ALIGN: $ALIGN"
+# First MATLAB call: run process_NeuropixRecording_KKN
+matlab -nodisplay <<EOF
+addpath(genpath('matlab'));
+addpath(genpath('$HELPERS_PATH'));
+fprintf('Running ia_mdirRasters for $1\n');
+ia_mdirRasters('$DATA_PATH', ...
+    'PROBE_INDEX', $PROBE_ID, ...
+    'ALIGN', '$ALIGN', ...
+    'FIG_PATH', '$FIG_PATH', ...
+    'JOB_ID', str2double(getenv('SLURM_ARRAY_TASK_ID')), ...
+    'N_CHUNKS', str2double(getenv('SLURM_ARRAY_TASK_COUNT')));
+exit
+EOF
+
+ALIGN="sacc"
+echo "ALIGN: $ALIGN"
+# First MATLAB call: run process_NeuropixRecording_KKN
+matlab -nodisplay <<EOF
+addpath(genpath('matlab'));
+addpath(genpath('$HELPERS_PATH'));
+fprintf('Running ia_mdirRasters for $1\n');
+ia_mdirRasters('$DATA_PATH', ...
+    'PROBE_INDEX', $PROBE_ID, ...
+    'ALIGN', '$ALIGN', ...
+    'FIG_PATH', '$FIG_PATH', ...
+    'JOB_ID', str2double(getenv('SLURM_ARRAY_TASK_ID')), ...
+    'N_CHUNKS', str2double(getenv('SLURM_ARRAY_TASK_COUNT')));
+exit
+EOF
 #
 #########################
 #

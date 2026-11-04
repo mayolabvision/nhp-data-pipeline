@@ -1,7 +1,7 @@
 #!/bin/bash -l
 #SBATCH --nodes=1
 #SBATCH --time=0-23:59:59
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:2
 #SBATCH --cluster=gpu
 #SBATCH --partition=a100_nvlink
 #SBATCH --ntasks-per-node=1
