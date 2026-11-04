@@ -13,6 +13,7 @@ def print_protocol(profile):
     print("Motion hash:     ", profile.motion_hash)
     print("Shake hash:      ", profile.shake_hash)
     print("Trim hash:       ", profile.trim_hash)
+    print("Sparse hash:     ", profile.sparse_hash)
     print("Sorter hash:     ", profile.sorter_hash)
     print("FULL HASH:       ", profile.full_hash)
     print(f"===================================================================") 

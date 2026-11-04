@@ -36,15 +36,14 @@ class NeuropixelProfile(RecordingProfile):
     def prep_session_data(self):
         self.data_path = Path(RAW_DATA_PATH) / self.session / f"{self.session}_{self.metadata['hardware_config'][self.probe_id]}"
         
-        self.sparse_hash = get_sparse_hash(self.protocol["sparse"])    
-      
+        # "sparse" only affects the sorting step onward (channels are dropped right
+        # before sorting to emulate a sparser probe), so it has no bearing on the
+        # preprocessing hash: preprocessing is shared between sparse and non-sparse runs.
+        self.sparse_hash = get_sparse_hash(self.protocol.get("sparse"))
+
         # preprocess/ preprocess hash / MC preprocess hash / MC hash
-        if self.sparse_hash == "notsparse":
-            self.preprocess_hash = get_preprocess_hash(self.protocol["preprocessing"])    
-        else:
-            preprocess_hash = get_preprocess_hash(self.protocol["preprocessing"])    
-            self.preprocess_hash = preprocess_hash + self.sparse_hash
- 
+        self.preprocess_hash = get_preprocess_hash(self.protocol["preprocessing"])
+
         self.pp_hash, self.motion_hash, self.pp_params, self.motion_params = get_motion_hash(self.protocol['motion_correction'])
         self.preprocess_path = self.data_path / "preprocess" / self.preprocess_hash / self.pp_hash / self.motion_hash
         save_params(self.preprocess_path.parent.parent / "params.json", self.protocol['preprocessing'])
@@ -60,10 +59,10 @@ class NeuropixelProfile(RecordingProfile):
             self.trim_hash = "nocrop"
             self.shake_hash = "nocrop"
 
-        # sorting / preprocess + MC preprocess + MC + shake + trim + sorter hashes
+        # sorting / preprocess + MC preprocess + MC + shake + trim + sparse + sorter hashes
         self.sorter_hash, self.sorter_params, _ = get_sorter_hash(self.protocol['sorting'])
 
-        self.full_hash = "-".join([self.preprocess_hash, self.pp_hash, self.motion_hash, self.shake_hash, self.trim_hash, self.sorter_hash])
+        self.full_hash = "-".join([self.preprocess_hash, self.pp_hash, self.motion_hash, self.shake_hash, self.trim_hash, self.sparse_hash, self.sorter_hash])
         self.sorter_path = self.data_path / "sorting" / self.full_hash
 
         # Get only the part after "sorting"
@@ -85,13 +84,8 @@ class NeuropixelProfile(RecordingProfile):
         print(f"Loading in raw data for applying preprocessing......................")
         stream_names, stream_ids = get_neo_streams('spikeglx', self.data_path)
         recording = read_spikeglx(self.data_path, stream_name=f'imec{self.probe_id}.ap', load_sync_channel=False)
+        raw_recording = recording
 
-        if self.protocol.get('sparse'):
-            keep_ids, remove_ids = select_sparse_contacts(recording, **self.protocol["sparse"])
-            raw_recording = recording.remove_channels(remove_ids)
-        else:
-            raw_recording = recording
-            
         print("--------------------- RAW RECORDING -----------------------------")
         print("Sampling frequency:", raw_recording.get_sampling_frequency())
         print("Number of channels:", raw_recording.get_num_channels())
@@ -186,6 +180,20 @@ class NeuropixelProfile(RecordingProfile):
         print("~~~~~~~~~~~~~PIPELINE STAGE 2: SHAKE TRIMMING COMPLETE~~~~~~~~~~~~~~")
         print(f"===================================================================")
         
+    def _drop_sparse_channels(self, recording):
+        """
+        If the 'sparse' protocol block is set, drop channels from the (fully
+        preprocessed) recording so it looks as if the probe only had contacts
+        every target_spacing_um microns apart. Everything downstream (sorting,
+        postprocessing, quality metrics) then runs on this reduced channel set.
+        """
+        if self.protocol.get('sparse'):
+            keep_ids, remove_ids = select_sparse_contacts(recording, **self.protocol['sparse'])
+            print(f"Sparse control enabled: keeping {len(keep_ids)}/{recording.get_num_channels()} channels "
+                  f"(target spacing {self.protocol['sparse'].get('target_spacing_um')} um)")
+            recording = recording.remove_channels(remove_ids)
+        return recording
+
     def spike_sorting(self):
         # Temporary deleting of sorting results to make changes
         #if self.sorter_path.exists():
@@ -193,6 +201,7 @@ class NeuropixelProfile(RecordingProfile):
 
         print(f"Loading in preprocessed recording......................")
         recording = load(self.preprocess_path / 'output')
+        recording = self._drop_sparse_channels(recording)
         _, _, custom_sorter_params = get_sorter_hash(self.protocol['sorting'])
         
         if self.protocol.get('shake_trimming'):
@@ -278,6 +287,7 @@ class NeuropixelProfile(RecordingProfile):
         if self.protocol.get('postprocessing'):
             print(f"Loading in preprocessed recording......................")
             recording = load(self.preprocess_path / 'output')
+            recording = self._drop_sparse_channels(recording)
             if self.protocol.get('shake_trimming'):
                 self.crop_endSec = detect_motion_cutoffs(recording, self)
                 Fs = recording.get_sampling_frequency()
