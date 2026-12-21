@@ -421,9 +421,12 @@ function metadata_history([string]$searchRoot) {
         foreach ($c in $script:MetadataDefaultConfigs[$t]) { $h.config[$t][$c] = 1 }
     }
     if ($searchRoot -and (Test-Path $searchRoot)) {
+        # Skip system folders like #recycle or $RECYCLE.BIN, and any folder
+        # this account can't read (no error shown for those).
         $files = Get-ChildItem -Path $searchRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '^[#$.]' } |
             ForEach-Object { Join-Path $_.FullName "metadata.json" } |
-            Where-Object { Test-Path $_ -PathType Leaf }
+            Where-Object { Test-Path $_ -PathType Leaf -ErrorAction SilentlyContinue }
         foreach ($f in $files) {
             try { $md = metadata_read_json $f } catch { continue }
             if ($md.monkey) { $h.monkey[$md.monkey] = 1 }
