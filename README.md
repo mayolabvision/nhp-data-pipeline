@@ -24,7 +24,7 @@ Each stage is submitted as a separate SLURM job, allowing flexible resource allo
 ### 1. Preprocessing — `slurm/submit_preprocess.sh`
 Loads raw data for a given session and probe, converts Ripple files to binary if needed, and applies a preprocessing chain via [SpikeInterface](https://spikeinterface.readthedocs.io/en/latest/). Steps include bandpass filtering, common-median referencing, and motion correction. Outputs are saved under a hash derived from the preprocessing parameters.
 
-> Runs on: **SMP cluster, high-mem partition** (16 CPUs)
+> Runs on: **SMP cluster**, `smp` or `high-mem` partition, whichever starts first (32 CPUs, 200 GB)
 
 ### 2. Shake Trimming — `slurm/submit_trimming.sh`
 Estimates probe drift across the recording and flags or removes epochs where motion exceeds a stability threshold. This is an optional step controlled by the protocol file.
