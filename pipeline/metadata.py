@@ -34,6 +34,9 @@ PROBE_KEYS = ["probe_label", "probe_type", "probe_config",
               "hardware_config", "probe_depth_mm", "probe_gridHole"]
 CHANNEL_KEY = "HEeye_VEeye_diode_pupil"
 KNOWN_PROBE_TYPES = ["neuropixel", "plexon", "fhc"]
+# Names end up in folder/file names, so only these characters are allowed
+# (same rule as the metadata form on the rig).
+SAFE_NAME = re.compile(r"^[A-Za-z0-9_.\-]+$")
 
 
 def load_session_metadata(session_dir, quiet=False):
@@ -65,6 +68,8 @@ def validate(metadata):
         v = metadata.get(k)
         if not isinstance(v, str) or not v.strip():
             problems.append(f"`{k}` is missing or empty.")
+        elif not SAFE_NAME.match(v):
+            problems.append(f"`{k}` {v!r} has a forbidden character (use letters, numbers, _ - . only).")
 
     lists = {}
     for k in PROBE_KEYS:
@@ -102,6 +107,8 @@ def validate(metadata):
             v = get(k, i)
             if not isinstance(v, str) or not v.strip():
                 problems.append(f"{name}: {k} is missing or not text.")
+            elif not SAFE_NAME.match(v):
+                problems.append(f"{name}: {k} {v!r} has a forbidden character (use letters, numbers, _ - . only).")
 
         hw = get("hardware_config", i)
         if isinstance(hw, str):
@@ -120,6 +127,8 @@ def validate(metadata):
             problems.append(f"{name}: probe_depth_mm should be a number (or a list of numbers for fhc); got {depth!r}.")
 
         hole = get("probe_gridHole", i)
+        if isinstance(hole, list) and any(isinstance(h, str) and not SAFE_NAME.match(h) for h in hole):
+            problems.append(f"{name}: probe_gridHole {hole!r} has a forbidden character.")
         if not (isinstance(hole, list) and all(isinstance(h, str) for h in hole)):
             problems.append(f"{name}: probe_gridHole should be a list of text like [\"a1\", \"m1\"]; got {hole!r}.")
 

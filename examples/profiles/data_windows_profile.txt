@@ -322,6 +322,12 @@ $script:MetadataDefaultConfigs = @{
                    "PLX-VP-16-15ED-150-SE-185-CON_32m-V-85-40_640-CT-500")
     fhc        = @("125um")
 }
+# Names end up in folder and file names on Windows and the cluster, so only
+# letters, numbers, underscore, dash and dot are allowed (no spaces).
+$script:MetadataSafePattern = '^[A-Za-z0-9_.\-]+$'
+$script:MetadataSafeText = "letters, numbers, _ - and . only (no spaces, and none of ? * / \ : `" < > | # % & ' , ; ( ) [ ] { })"
+function metadata_is_safe([string]$s) { return ($s -match $script:MetadataSafePattern) }
+
 $script:MetadataKnownKeys = @("sess_name", "monkey", "experimenter",
     "probe_label", "probe_type", "probe_config", "hardware_config",
     "probe_depth_mm", "probe_gridHole", "HEeye_VEeye_diode_pupil")
@@ -429,12 +435,13 @@ function metadata_history([string]$searchRoot) {
             Where-Object { Test-Path $_ -PathType Leaf -ErrorAction SilentlyContinue }
         foreach ($f in $files) {
             try { $md = metadata_read_json $f } catch { continue }
-            if ($md.monkey) { $h.monkey[$md.monkey] = 1 }
-            if ($md.experimenter) { $h.experimenter[$md.experimenter] = 1 }
+            # Values with forbidden characters (e.g. "lFEF?") are left out of the dropdowns.
+            if (metadata_is_safe $md.monkey) { $h.monkey[$md.monkey] = 1 }
+            if (metadata_is_safe $md.experimenter) { $h.experimenter[$md.experimenter] = 1 }
             foreach ($p in $md.probes) {
-                if ($p.label) { $h.label[$p.label] = 1 }
-                if ($p.hole.Count -gt 0) { $h.hole[($p.hole -join ", ")] = 1 }
-                if ($p.config -and $h.config.ContainsKey($p.type)) { $h.config[$p.type][$p.config] = 1 }
+                if (metadata_is_safe $p.label) { $h.label[$p.label] = 1 }
+                if ($p.hole.Count -gt 0 -and @($p.hole | Where-Object { -not (metadata_is_safe $_) }).Count -eq 0) { $h.hole[($p.hole -join ", ")] = 1 }
+                if ((metadata_is_safe $p.config) -and $h.config.ContainsKey($p.type)) { $h.config[$p.type][$p.config] = 1 }
             }
         }
     }
@@ -451,11 +458,18 @@ function metadata_problems($md) {
     if ($md.channels.Count -ne 4 -or @($md.channels | Where-Object { -not ([string]$_).Trim() }).Count -gt 0) {
         $problems.Add("All 4 eye/diode/pupil channel IDs are needed.")
     }
+    foreach ($k in @("sess_name", "monkey", "experimenter")) {
+        $v = ([string]$md[$k]).Trim()
+        if ($v -and -not (metadata_is_safe $v)) { $problems.Add("$k '$v' has a forbidden character. Use $($script:MetadataSafeText).") }
+    }
     $seenHw = @{}
     for ($i = 0; $i -lt $md.probes.Count; $i++) {
         $p = $md.probes[$i]
         $name = "Probe $i"
         if (-not $p.label) { $problems.Add("${name}: label is empty.") }
+        elseif (-not (metadata_is_safe $p.label)) { $problems.Add("${name}: label '$($p.label)' has a forbidden character. Use $($script:MetadataSafeText).") }
+        if ($p.config -and -not (metadata_is_safe $p.config)) { $problems.Add("${name}: probe config '$($p.config)' has a forbidden character.") }
+        foreach ($h in @($p.hole)) { if (-not (metadata_is_safe $h)) { $problems.Add("${name}: grid hole '$h' has a forbidden character.") } }
         if ($script:MetadataProbeTypes -notcontains $p.type) { $problems.Add("${name}: pick a probe type."); continue }
         if (-not $p.config) { $problems.Add("${name}: probe config is empty.") }
         if ($script:MetadataHardware[$p.type] -notcontains $p.hardware) {
@@ -683,7 +697,7 @@ function show_metadata_form {
     $yb = $y0 + 24 + 32 * $maxProbes + 10
     $help = New-Object System.Windows.Forms.Label
     $help.Location = New-Object System.Drawing.Point(15, $yb)
-    $help.Size = New-Object System.Drawing.Size(910, 128)
+    $help.Size = New-Object System.Drawing.Size(910, 146)
     $help.BorderStyle = "FixedSingle"
     $help.Padding = New-Object System.Windows.Forms.Padding(6)
     $help.ForeColor = $hintColor
@@ -694,10 +708,11 @@ function show_metadata_form {
         "Probe config: neuropixel: e.g. nhp_long_1.0.  plexon: the probe map file name (in /ix1/pmayo/probes).  fhc: electrode spec, e.g. 125um.",
         "Hardware: neuropixel: imec0, imec1 ... (SpikeGLX probe number).  plexon / fhc: the Ripple front-end port, elecA to elecD.",
         "Depth (mm): how deep the probe went.  fhc: one depth per unit/file, separated by commas, e.g. 0.5, 1.2, 2.0.",
-        "Grid hole: the recording grid hole, e.g. a1, m1."
+        "Grid hole: the recording grid hole, e.g. a1, m1.",
+        "Allowed characters in every name: $($script:MetadataSafeText)."
     ) -join "`r`n")
     $form.Controls.Add($help)
-    $yb = $yb + 138
+    $yb = $yb + 156
     [void](add_label "Saving checks the entries and writes metadata.json into:" 15 $yb 800 $true)
     [void](add_label $targetFolder 15 ($yb + 20) 800 $true)
     if ($notice) { $n = add_label $notice 15 ($yb + 40) 800 $true; $n.ForeColor = [System.Drawing.Color]::DarkOrange }
