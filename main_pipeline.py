@@ -18,6 +18,8 @@ def use_all_cores_in_workers():
     os.register_at_fork(after_in_child=lambda: os.sched_setaffinity(0, cores))
 
 def run_preprocess(session, probe_id=0, protocol=None):
+    use_all_cores_in_workers()
+
     profile_cls = get_recording_profile(session, probe_id)
     profile = profile_cls(session, probe_id, Path(PROTOCOLS_PATH) / protocol)
 
