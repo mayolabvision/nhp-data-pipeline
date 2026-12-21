@@ -23,28 +23,39 @@ source activate "$ENV_PATH"
 echo "======================================================"
 
 SESSION="${1}"
-PROTOCOL="${2:-np_med-ks4}"
+PROTOCOL="${2:-np-ks4}"
 
 echo "SESSION    =  '$SESSION'"
 echo "PROTOCOL   =  $PROTOCOL"
 
 echo "======================================================"
 
+BEHAVIOR_ARG=""
+if [ "$PROTOCOL" == "behav" ]; then
+    BEHAVIOR_ARG=", 'BEHAVIOR_ONLY', true"
+fi
+
 #################################################################
 ################### RUN SI to get PROFILE #######################
 
-echo "Retrieving protocol path........................"
-SORTER_PATH=$($CONDA_PREFIX/bin/python -c "
+if [ "$PROTOCOL" == "behav" ]; then
+    echo "Skipping SI protocol retrieval (BEHAVIOR ONLY)........................"
+    SORTER_HASH=""
+    SHORT_HASH=""
+else
+    echo "Retrieving protocol path........................"
+    RESULT=$($CONDA_PREFIX/bin/python -c "
 from main_pipeline import profile_to_mat
 
-print(profile_to_mat(
-    '${SESSION}', 
-    protocol='${PROTOCOL}.json' 
-))
+sorter_path, short_path = profile_to_mat('${SESSION}', protocol='${PROTOCOL}.json')
+print(sorter_path, short_path)
 ")
 
-echo "SORTER_PATH    =  '$SORTER_PATH'"
-echo "======================================================"
+    SORTER_HASH=$(echo "$RESULT" | awk '{print $1}')
+    SHORT_HASH=$(echo "$RESULT" | awk '{print $2}')
+
+    echo "SORTER_HASH = '$SORTER_HASH'"
+fi
 
 #################################################################
 ################### RUN MATLAB SCRIPT #######################
@@ -65,10 +76,8 @@ PROCESS_RECORDING('${SESSION}', ...
     'NEVUTIL_PATH', '$NEV_PATH', ... 
     'NASNET_PATH', '$NET_PATH', ...
     'HELPERS_PATH', '$HELP_PATH', ...
-    'SORTER_PATH', '$SORTER_PATH');
+    'SORTER_HASH', '$SORTER_HASH'$BEHAVIOR_ARG);
 exit
 EOF
 
 #################################################################
-echo "DONE"
-crc-job-stats

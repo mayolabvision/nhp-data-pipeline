@@ -23,6 +23,7 @@ class RecordingProfile(ABC):
         self.shake_path = None
         self.shake_hash = None
         self.shake_params = None
+        self.sparse_hash = None
         self.trim_path = None
         self.trim_hash = None
         self.trim_params = None
@@ -30,6 +31,7 @@ class RecordingProfile(ABC):
         self.sorter_hash = None
         self.sorter_params = None
         self.full_hash = None
+        self.short_hash = None
         self.analyzer_path = None
         self.metrics_path = None
         self.tbl_path = None

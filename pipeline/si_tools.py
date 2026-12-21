@@ -5,6 +5,7 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 from pathlib import Path
 import numpy as np
 import pandas as pd
+import math
 from scipy.signal import savgol_filter
 from scipy.ndimage import gaussian_filter1d
 
@@ -138,6 +139,17 @@ def run_motion_correction(raw_recording, protocol, preprocess_path):
 
         peaks, peak_locations = load_or_compute_peaks(preprocess_path, pp_recording1, protocol['motion_correction'])
 
+        if (protocol['motion_correction']['estimate_motion_kwargs']).get('win_scale_um') == 666:
+            prb = raw_recording.get_probe().to_dataframe()
+            prb = prb.sort_values('y')
+            yp = np.diff(prb.y.values)
+            ypitch = float(yp[yp > 0].min())
+            print(f"ypitch = {ypitch} um")
+            
+            win_scale_um = math.ceil((prb.y.values.max() - prb.y.values.min()) / 2)
+            protocol['motion_correction']['estimate_motion_kwargs']['win_scale_um'] = win_scale_um
+            print(f"win_scale_um = {win_scale_um} um")
+
         motion_object = estimate_motion(
                             recording=pp_recording1,
                             peaks=peaks,
@@ -196,36 +208,45 @@ def save_processed_recording(recording, preprocess_path):
 
 def get_mean_waveforms(analyzer):
     """
-    Returns mean waveform on the best channel for each unit.
+    Returns mean waveform on the best (first sparse) channel for each unit.
     Output shape per unit: (n_samples,)
     """
     wf_ext = analyzer.get_extension("waveforms")
     mean_wfs = {}
 
     for unit_id in analyzer.unit_ids:
+        # get_waveforms_one_unit already slices to sparse channels,
+        # so axis-2 index 0 is the best channel (first in sparsity order)
         wfs = wf_ext.get_waveforms_one_unit(unit_id)  # (n_spikes, n_samples, n_channels_sparse)
 
         if wfs is None or wfs.shape[0] == 0:
             mean_wfs[unit_id] = np.array([])
             continue
 
-        unit_index = list(analyzer.unit_ids).index(unit_id)
-
-        # global channel indices for this unit
-        chan_inds_global = np.where(analyzer.sparsity.mask[unit_index])[0]
-
-        # best channel (global index)
-        best_chan_global = chan_inds_global[0]
-
-        # 🔑 convert to LOCAL index
-        best_chan_local = np.where(chan_inds_global == best_chan_global)[0][0]
-
-        # extract waveform
-        wfs_best = wfs[:, :, best_chan_local]  # (n_spikes, n_samples)
-
-        mean_wfs[unit_id] = wfs_best.mean(axis=0)
+        mean_wfs[unit_id] = wfs[:, :, 0].mean(axis=0)
 
     return mean_wfs
+
+
+def get_mean_templates(analyzer, operator="average"):
+    """
+    Returns the mean template on the best (first sparse) channel for each unit.
+    Output shape per unit: (n_samples,)
+    """
+    tmpl_ext = analyzer.get_extension("templates")
+    mean_tmpls = {}
+
+    for unit_id in analyzer.unit_ids:
+        # get_unit_template returns (n_samples, n_channels) on sparse channels
+        tmpl = tmpl_ext.get_unit_template(unit_id, operator=operator)
+
+        if tmpl is None or tmpl.shape[0] == 0:
+            mean_tmpls[unit_id] = np.array([])
+            continue
+
+        mean_tmpls[unit_id] = tmpl[:, 0]
+
+    return mean_tmpls
 
 ######################################################################################################
 
@@ -274,17 +295,21 @@ def add_extension_arrays_to_metrics(extensions_path: Path, metrics: pd.DataFrame
     return metrics
 
 
-def select_sparse_contacts(recording, target_spacing_um=200, column="left"):
+def select_sparse_contacts(recording, target_spacing_um=200, column=None):
     """
-    Select contacts from one probe column spaced ~target_spacing_um apart.
+    Select contacts spaced ~target_spacing_um apart vertically, to emulate a probe
+    recorded at a sparser electrode pitch (e.g. pretending a densely-recorded probe
+    only has contacts every target_spacing_um microns).
 
     Parameters
     ----------
     recording : SpikeInterface Recording
     target_spacing_um : float
-        Desired vertical spacing.
-    column : str
-        'left' or 'right'
+        Desired vertical spacing between kept rows of contacts.
+    column : str or None
+        'left' or 'right' to restrict the kept rows to a single probe column.
+        Default (None) considers every column, keeping all contacts (from any
+        column) that land on a selected row.
 
     Returns
     -------
@@ -300,52 +325,39 @@ def select_sparse_contacts(recording, target_spacing_um=200, column="left"):
     ys = positions[:, 1]
 
     # ---------------------------
-    # 1. Identify probe column
+    # 1. Which contacts' y-positions define the candidate rows
     # ---------------------------
-    unique_x = np.unique(xs)
+    if column is not None:
+        unique_x = np.unique(xs)
 
-    if len(unique_x) < 2:
-        raise ValueError("Probe does not appear to have multiple columns.")
+        if len(unique_x) < 2:
+            raise ValueError("Probe does not appear to have multiple columns.")
 
-    left_x = np.min(unique_x)
-    right_x = np.max(unique_x)
-
-    if column == "left":
-        column_mask = np.isclose(xs, left_x)
-    elif column == "right":
-        column_mask = np.isclose(xs, right_x)
+        if column == "left":
+            row_mask = np.isclose(xs, np.min(unique_x))
+        elif column == "right":
+            row_mask = np.isclose(xs, np.max(unique_x))
+        else:
+            raise ValueError("column must be 'left', 'right', or None")
     else:
-        raise ValueError("column must be 'left' or 'right'")
-
-    column_inds = np.where(column_mask)[0]
+        row_mask = np.ones(len(channel_ids), dtype=bool)
 
     # ---------------------------
-    # 2. Sort vertically
+    # 2. Select rows (unique y-positions) ~target_spacing_um apart
     # ---------------------------
-    sorted_inds = column_inds[np.argsort(ys[column_inds])]
+    row_ys = np.unique(ys[row_mask])
 
-    sorted_y = ys[sorted_inds]
-
-    # ---------------------------
-    # 3. Select ~200 µm spacing
-    # ---------------------------
-    keep_inds = [sorted_inds[0]]
-    last_y = sorted_y[0]
-
-    for ind, y in zip(sorted_inds[1:], sorted_y[1:]):
-        if (y - last_y) >= target_spacing_um:
-            keep_inds.append(ind)
-            last_y = y
-
-    keep_inds = np.array(keep_inds)
+    keep_ys = [row_ys[0]]
+    for y in row_ys[1:]:
+        if (y - keep_ys[-1]) >= target_spacing_um:
+            keep_ys.append(y)
+    keep_ys = np.array(keep_ys)
 
     # ---------------------------
-    # 4. Convert to channel IDs
+    # 3. Keep every contact (any column) that lands on a selected row
     # ---------------------------
-    keep_channel_ids = channel_ids[keep_inds]
-
-    remove_mask = np.ones(len(channel_ids), dtype=bool)
-    remove_mask[keep_inds] = False
-    remove_channel_ids = channel_ids[remove_mask]
+    keep_mask = np.isin(ys, keep_ys)
+    keep_channel_ids = channel_ids[keep_mask]
+    remove_channel_ids = channel_ids[~keep_mask]
 
     return keep_channel_ids, remove_channel_ids

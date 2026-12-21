@@ -3,6 +3,7 @@ from pathlib import Path
 import pandas as pd
 import os
 import shutil
+import hashlib
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 import json
@@ -14,7 +15,7 @@ warnings.filterwarnings("ignore", category=pd.errors.SettingWithCopyWarning)
 from .base import RecordingProfile
 from config import RAW_DATA_PATH
 from .path_utils import get_preprocess_hash, get_motion_hash, get_trim_hash, save_params, get_sorter_hash, get_sparse_hash
-from .si_tools import run_motion_correction, save_processed_recording, detect_motion_cutoffs, get_mean_waveforms
+from .si_tools import run_motion_correction, save_processed_recording, detect_motion_cutoffs, get_mean_waveforms, get_mean_templates
 from .si_tools import find_missing_extensions, add_extension_arrays_to_metrics, select_sparse_contacts
 from .si_plots import plot_probe_motion, plot_preprocessing_steps, plot_probe_peaks, plot_noise_levels, plot_motion_correction_traces, plot_analyzer_sess, plot_si_units, plot_ks_units
 from .ks_tools import convert_npy_to_mat, get_best_channels
@@ -35,15 +36,14 @@ class NeuropixelProfile(RecordingProfile):
     def prep_session_data(self):
         self.data_path = Path(RAW_DATA_PATH) / self.session / f"{self.session}_{self.metadata['hardware_config'][self.probe_id]}"
         
-        self.sparse_hash = get_sparse_hash(self.protocol["sparse"])    
-      
+        # "sparse" only affects the sorting step onward (channels are dropped right
+        # before sorting to emulate a sparser probe), so it has no bearing on the
+        # preprocessing hash: preprocessing is shared between sparse and non-sparse runs.
+        self.sparse_hash = get_sparse_hash(self.protocol.get("sparse"))
+
         # preprocess/ preprocess hash / MC preprocess hash / MC hash
-        if self.sparse_hash == "notsparse":
-            self.preprocess_hash = get_preprocess_hash(self.protocol["preprocessing"])    
-        else:
-            preprocess_hash = get_preprocess_hash(self.protocol["preprocessing"])    
-            self.preprocess_hash = preprocess_hash + self.sparse_hash
- 
+        self.preprocess_hash = get_preprocess_hash(self.protocol["preprocessing"])
+
         self.pp_hash, self.motion_hash, self.pp_params, self.motion_params = get_motion_hash(self.protocol['motion_correction'])
         self.preprocess_path = self.data_path / "preprocess" / self.preprocess_hash / self.pp_hash / self.motion_hash
         save_params(self.preprocess_path.parent.parent / "params.json", self.protocol['preprocessing'])
@@ -59,18 +59,22 @@ class NeuropixelProfile(RecordingProfile):
             self.trim_hash = "nocrop"
             self.shake_hash = "nocrop"
 
-        # sorting / preprocess + MC preprocess + MC + shake + trim + sorter hashes
+        # sorting / preprocess + MC preprocess + MC + shake + trim + sparse + sorter hashes
         self.sorter_hash, self.sorter_params, _ = get_sorter_hash(self.protocol['sorting'])
 
-        self.full_hash = "-".join([self.preprocess_hash, self.pp_hash, self.motion_hash, self.shake_hash, self.trim_hash, self.sorter_hash])
+        self.full_hash = "-".join([self.preprocess_hash, self.pp_hash, self.motion_hash, self.shake_hash, self.trim_hash, self.sparse_hash, self.sorter_hash])
         self.sorter_path = self.data_path / "sorting" / self.full_hash
- 
+
+        # Get only the part after "sorting"
+        short_sorter_path = str(self.sorter_path).split("sorting", 1)[1].lstrip("/\\")
+        self.short_hash = hashlib.sha256(short_sorter_path.encode()).hexdigest()[:16]
+
         self.analyzer_path = self.sorter_path / 'analyzer'
         self.metrics_path = self.sorter_path / 'quality_metrics'
-        
-        self.tbl_path = self.data_path.parent / "tables" / f"{self.session}-{self.full_hash}.mat"
 
-        self.figs_path = self.data_path.parent / "figs" / self.full_hash / f"{self.metadata['hardware_config'][self.probe_id]}_{self.metadata['probe_label'][self.probe_id]}"
+        self.tbl_path = self.data_path.parent / "tables" / f"{self.session}-{self.short_hash}.mat"
+
+        self.figs_path = self.data_path.parent / "figs" / self.short_hash / f"{self.metadata['hardware_config'][self.probe_id]}_{self.metadata['probe_label'][self.probe_id]}"
         save_params(self.figs_path / "params.json", self.protocol)
 
     def preprocessing(self):
@@ -80,13 +84,8 @@ class NeuropixelProfile(RecordingProfile):
         print(f"Loading in raw data for applying preprocessing......................")
         stream_names, stream_ids = get_neo_streams('spikeglx', self.data_path)
         recording = read_spikeglx(self.data_path, stream_name=f'imec{self.probe_id}.ap', load_sync_channel=False)
+        raw_recording = recording
 
-        if self.protocol.get('sparse'):
-            keep_ids, remove_ids = select_sparse_contacts(recording, **self.protocol["sparse"])
-            raw_recording = recording.remove_channels(remove_ids)
-        else:
-            raw_recording = recording
-            
         print("--------------------- RAW RECORDING -----------------------------")
         print("Sampling frequency:", raw_recording.get_sampling_frequency())
         print("Number of channels:", raw_recording.get_num_channels())
@@ -181,6 +180,20 @@ class NeuropixelProfile(RecordingProfile):
         print("~~~~~~~~~~~~~PIPELINE STAGE 2: SHAKE TRIMMING COMPLETE~~~~~~~~~~~~~~")
         print(f"===================================================================")
         
+    def _drop_sparse_channels(self, recording):
+        """
+        If the 'sparse' protocol block is set, drop channels from the (fully
+        preprocessed) recording so it looks as if the probe only had contacts
+        every target_spacing_um microns apart. Everything downstream (sorting,
+        postprocessing, quality metrics) then runs on this reduced channel set.
+        """
+        if self.protocol.get('sparse'):
+            keep_ids, remove_ids = select_sparse_contacts(recording, **self.protocol['sparse'])
+            print(f"Sparse control enabled: keeping {len(keep_ids)}/{recording.get_num_channels()} channels "
+                  f"(target spacing {self.protocol['sparse'].get('target_spacing_um')} um)")
+            recording = recording.remove_channels(remove_ids)
+        return recording
+
     def spike_sorting(self):
         # Temporary deleting of sorting results to make changes
         #if self.sorter_path.exists():
@@ -188,6 +201,7 @@ class NeuropixelProfile(RecordingProfile):
 
         print(f"Loading in preprocessed recording......................")
         recording = load(self.preprocess_path / 'output')
+        recording = self._drop_sparse_channels(recording)
         _, _, custom_sorter_params = get_sorter_hash(self.protocol['sorting'])
         
         if self.protocol.get('shake_trimming'):
@@ -198,29 +212,57 @@ class NeuropixelProfile(RecordingProfile):
             if not (Path(self.figs_path) / "probe_motion_cutoff.png").is_file(): 
                 plot_probe_motion(self)
                 print(f"===== probe motion w/ cutoff plotted =====")
-     
-        if custom_sorter_params.get('whitening_range') == 666 or custom_sorter_params.get('nearest_chans') == 666:
-            prb = recording.get_probe().to_dataframe()
-            prb = prb.sort_values('y')
-            yp = np.diff(prb.y.values)
-            ypitch = yp[yp>0].min()
 
-            print(f"ypitch = {ypitch}")
+        prb = recording.get_probe().to_dataframe()
+        prb = prb.sort_values('y')
 
-            # set params so 110um spatial search 
-            if ypitch==20:
-                custom_sorter_params['nearest_chans'] = 16
-                custom_sorter_params['whitening_range'] = 16
-            elif ypitch==40:
-                custom_sorter_params['nearest_chans'] = 8
-                custom_sorter_params['whitening_range'] = 8
-            else: # set to defaults
-                custom_sorter_params['nearest_chans'] = 16
-                custom_sorter_params['whitening_range'] = 16
-   
+        yp = np.diff(prb.y.values)
+        ypitch = float(yp[yp > 0].min())
+
+        xvals = np.unique(prb.x.values)
+        xp = np.diff(np.sort(xvals))
+        xpitch = float(xp[xp > 0].min()) if len(xp[xp > 0]) > 0 else 0.0
+
+        print(f"ypitch = {ypitch} um, xpitch = {xpitch} um")
+
+        def _n_chans_within(radius_um, xpitch, ypitch):
+            """Exact number of contacts within radius_um on a 2-column probe (Euclidean)."""
+            n_same = 2 * int(np.floor(radius_um / ypitch)) + 1
+            if 0 < xpitch < radius_um:
+                n_cross = 1 + 2 * int(np.floor(np.sqrt(radius_um**2 - xpitch**2) / ypitch))
+            else:
+                n_cross = 0
+            return n_same + n_cross
+
+        # nearest_chans and whitening_range: identical spatial footprint, reaching the
+        # cross-column contact displaced by 40 um vertically (~110.5 um for 103 um xpitch).
+        # Results: 16 chans at 20 um ypitch, 8 chans at 40 um ypitch.
+        n_chans = _n_chans_within(np.sqrt(xpitch**2 + 40.0**2), xpitch, ypitch)
+        if custom_sorter_params.get('nearest_chans') == 666:
+            custom_sorter_params['nearest_chans'] = int(n_chans)
+        if custom_sorter_params.get('whitening_range') == 666:
+            custom_sorter_params['whitening_range'] = int(n_chans)
+
+        if custom_sorter_params.get('min_template_size') == 666:
+            custom_sorter_params['min_template_size'] = int(round(ypitch / 2))
+
+        if custom_sorter_params.get('dminx') == 666:
+            custom_sorter_params['dminx'] = int(round(xpitch))
+
+        if custom_sorter_params.get('max_channel_distance') == 666:
+            custom_sorter_params['max_channel_distance'] = int(round(xpitch / 2 + ypitch))
+
+        geometry_params = ('nearest_chans', 'whitening_range', 'min_template_size',
+                           'dminx', 'max_channel_distance')
+        for k in geometry_params:
+            if k in self.protocol['sorting']:
+                self.protocol['sorting'][k] = custom_sorter_params[k]
+
         print("--------------------------------------------------")
         print(custom_sorter_params)
         print("--------------------------------------------------")
+            
+        save_params(self.figs_path / "params.json", self.protocol)
        
         if not (self.sorter_path / 'params.json').is_file():
                 
@@ -228,8 +270,9 @@ class NeuropixelProfile(RecordingProfile):
                                  verbose=True, save_preprocessed_copy=False, docker_image=False,
                                  clear_cache=True, remove_existing_folder=True, **custom_sorter_params)
             
-            save_params(self.data_path / "sorting" / self.full_hash / "params.json", 
+            save_params(self.sorter_path / "params.json", 
                             self.protocol)
+            
             convert_npy_to_mat(self.sorter_path / 'sorter_output')
             print(f"✓ Spike sorting outputs saved: {self.sorter_path}")
         
@@ -241,94 +284,113 @@ class NeuropixelProfile(RecordingProfile):
         print(f"===================================================================")
 
     def postprocessing(self):
-        print(f"Loading in preprocessed recording......................")
-        recording = load(self.preprocess_path / 'output')
-        if self.protocol.get('shake_trimming'):
-            self.crop_endSec = detect_motion_cutoffs(recording, self)
-            Fs = recording.get_sampling_frequency()
-            recording = recording.frame_slice(start_frame=0, end_frame=self.crop_endSec*Fs) 
+        if self.protocol.get('postprocessing'):
+            print(f"Loading in preprocessed recording......................")
+            recording = load(self.preprocess_path / 'output')
+            recording = self._drop_sparse_channels(recording)
+            if self.protocol.get('shake_trimming'):
+                self.crop_endSec = detect_motion_cutoffs(recording, self)
+                Fs = recording.get_sampling_frequency()
+                recording = recording.frame_slice(start_frame=0, end_frame=self.crop_endSec*Fs)
 
-        print(f"Loading in sorting outputs......................")
-        sorting = load(self.sorter_path)
+            print(f"Loading in sorting outputs......................")
+            sorting = load(self.sorter_path)
 
-        print(f"Postprocessing sorted recording......................")
-        if not self.analyzer_path.is_dir():
-            analyzer = create_sorting_analyzer(sorting=sorting, recording=recording, format="binary_folder", sparse=True,
-                                               return_in_uV=True, folder=self.analyzer_path)
-            print(f"✓ Postprocessing sorting_analyzer saved: {self.analyzer_path}")
+            print(f"Postprocessing sorted recording......................")
+            if not self.analyzer_path.is_dir():
+                analyzer = create_sorting_analyzer(sorting=sorting, recording=recording, format="binary_folder", sparse=True,
+                                                   return_in_uV=True, folder=self.analyzer_path)
+                print(f"✓ Postprocessing sorting_analyzer saved: {self.analyzer_path}")
+            else:
+                analyzer = load_sorting_analyzer(self.analyzer_path)
+                print("sorting_analyzer already exists, loading in extensions")
+
+            extensions_dir = self.analyzer_path / "extensions"
+            extensions_dir.mkdir(parents=True, exist_ok=True)
+            extensions_to_run = find_missing_extensions(extensions_dir, self.protocol["postprocessing"])
+            if extensions_to_run:
+                cpus = int(os.environ.get("SLURM_CPUS_PER_TASK", "8"))
+                job_kwargs = dict(n_jobs=int(cpus - 1), chunk_duration='1s', progress_bar=True)
+
+                analyzer.compute(extensions_to_run, **job_kwargs)
+
+                save_params(self.analyzer_path / "params.json", self.protocol['postprocessing'])
+                print("✓ Extensions ran:", extensions_to_run)
+            else:
+                print("all postprocessing extensions have already been ran")
+
         else:
-            analyzer = load_sorting_analyzer(self.analyzer_path)
-            print("sorting_analyzer already exists, loading in extensions")
+            print(f"===================================================================")
+            print("Postprocessing is disabled, skipping this step")
+            print(f"===================================================================")
 
-        extensions_dir = self.analyzer_path / "extensions"
-        extensions_dir.mkdir(parents=True, exist_ok=True)
-        extensions_to_run = find_missing_extensions(extensions_dir, self.protocol["postprocessing"]) 
-        if extensions_to_run:
-            cpus = int(os.environ.get("SLURM_CPUS_PER_TASK", "8"))
-            job_kwargs = dict(n_jobs=int(cpus - 1), chunk_duration='1s', progress_bar=True)
-            
-            analyzer.compute(extensions_to_run, **job_kwargs)
-            
-            save_params(self.analyzer_path / "params.json", self.protocol['postprocessing'])
-            print("✓ Extensions ran:", extensions_to_run)
-        else:
-            print("all postprocessing extensions have already been ran")
-        
         print(f"===================================================================")
         print("~~~~~~~~~~~~~~PIPELINE STAGE 4: POSTPROCESSING COMPLETE~~~~~~~~~~~~~")
         print(f"===================================================================")
 
     def quality_metrics(self):
-        print(f"Loading in sorting analyzer......................")
-        analyzer = load_sorting_analyzer(self.analyzer_path)
+        if self.protocol.get('quality_metrics'):
+            print(f"Loading in sorting analyzer......................")
+            analyzer = load_sorting_analyzer(self.analyzer_path)
 
-        if not (Path(self.metrics_path) / "cluster_metrics.csv").is_file(): 
-            print(f"Computing quality metrics......................")
-            metrics = compute_quality_metrics(
-                    analyzer,
-                    metric_names=list(self.protocol['quality_metrics'].keys()),
-                    metric_params=self.protocol['quality_metrics'])
-           
-            metrics["sess_name"] = self.metadata["sess_name"]
-            metrics["monkey"] = self.metadata["monkey"]
-            metrics["experimenter"] = self.metadata["experimenter"]
-            metrics["probe_id"] = self.probe_id
-            metrics["cluster_id"] = metrics.index
-            for key in ["probe_label", "probe_type", "probe_config",
-                        "hardware_config", "probe_depth_mm", "probe_gridHole"]:
-                value = self.metadata[key][self.probe_id]
-                metrics[key] = [value] * len(metrics)        
+            if not (Path(self.metrics_path) / "cluster_metrics.csv").is_file():
+                print(f"Computing quality metrics......................")
+                metrics = compute_quality_metrics(
+                        analyzer,
+                        metric_names=list(self.protocol['quality_metrics'].keys()),
+                        metric_params=self.protocol['quality_metrics'])
 
-            # Specify the order you want
-            if self.protocol['sorting']['sorter_name'] == 'kilosort4':
-                metrics["best_channel"] = get_best_channels(self.sorter_path / 'sorter_output')
-                new_cols = ["sess_name","monkey","experimenter","probe_id","cluster_id","best_channel","probe_label","probe_type","probe_config",
-                            "hardware_config","probe_depth_mm","probe_gridHole"]
+                metrics["sess_name"] = self.metadata["sess_name"]
+                metrics["monkey"] = self.metadata["monkey"]
+                metrics["experimenter"] = self.metadata["experimenter"]
+                metrics["probe_id"] = self.probe_id
+                metrics["cluster_id"] = metrics.index
+                for key in ["probe_label", "probe_type", "probe_config",
+                            "hardware_config", "probe_depth_mm", "probe_gridHole"]:
+                    value = self.metadata[key][self.probe_id]
+                    metrics[key] = [value] * len(metrics)
+
+                # Specify the order you want
+                if self.protocol['sorting']['sorter_name'] == 'kilosort4':
+                    metrics["best_channel"] = get_best_channels(self.sorter_path / 'sorter_output')
+                    new_cols = ["sess_name","monkey","experimenter","probe_id","cluster_id","best_channel","probe_label","probe_type","probe_config",
+                                "hardware_config","probe_depth_mm","probe_gridHole"]
+                else:
+                    new_cols = ["sess_name","monkey","experimenter","probe_id","cluster_id","probe_label","probe_type","probe_config",
+                                "hardware_config","probe_depth_mm","probe_gridHole"]
+                metrics = metrics[new_cols + [col for col in metrics.columns if col not in new_cols]]
+                metrics = add_extension_arrays_to_metrics(self.analyzer_path / "extensions", metrics)
+
+                mean_wfs = get_mean_waveforms(analyzer)
+                metrics['mean_waveform'] = [
+                    mean_wfs.get(unit_id, np.array([]))
+                    for unit_id in metrics['cluster_id']
+                ]
+
+                mean_tmpls = get_mean_templates(analyzer)
+                metrics['mean_template'] = [
+                    mean_tmpls.get(unit_id, np.array([]))
+                    for unit_id in metrics['cluster_id']
+                ]
+                print("✓ Waveforms and templates for each unit pulled.")
+
+                save_params(self.metrics_path / "params.json", self.protocol['quality_metrics'])
+                metrics.to_csv(self.metrics_path / 'cluster_metrics.csv', index=False)
+                print("✓ Quality metrics calculated.")
             else:
-                new_cols = ["sess_name","monkey","experimenter","probe_id","cluster_id","probe_label","probe_type","probe_config",
-                            "hardware_config","probe_depth_mm","probe_gridHole"]
-            metrics = metrics[new_cols + [col for col in metrics.columns if col not in new_cols]]
-            metrics = add_extension_arrays_to_metrics(self.analyzer_path / "extensions", metrics)
+                metrics = pd.read_csv(Path(self.metrics_path) / "cluster_metrics.csv")
+                print("cluster_metrics already exists, loading in df")
 
-            mean_wfs = get_mean_waveforms(analyzer)
-            metrics['mean_waveform'] = [
-                mean_wfs.get(unit_id, np.array([]))
-                for unit_id in metrics['cluster_id']
-            ]
-            print("✓ Waveforms for each unit pulled.")
+            #print(f"Plotting analyzer summary and metrics......................")
+            #if not (Path(self.figs_path) / "analyzer_summary.png").is_file():
+            #    plot_analyzer_sess(analyzer, metrics, self)
+            #    print(f"===== analyzer session summary plotted =====")
 
-            save_params(self.metrics_path / "params.json", self.protocol['quality_metrics'])
-            metrics.to_csv(self.metrics_path / 'cluster_metrics.csv', index=False)
-            print("✓ Quality metrics calculated.")
         else:
-            metrics = pd.read_csv(Path(self.metrics_path) / "cluster_metrics.csv")      
-            print("cluster_metrics already exists, loading in df")
+            print(f"===================================================================")
+            print("Quality metrics is disabled, skipping this step")
+            print(f"===================================================================")
 
-        print(f"Plotting analyzer summary and metrics......................")
-        if not (Path(self.figs_path) / "analyzer_summary.png").is_file(): 
-            plot_analyzer_sess(analyzer, metrics, self) 
-            print(f"===== analyzer session summary plotted =====")
-        
         print(f"===================================================================")
         print("~~~~~~~~~~~~~PIPELINE STAGE 5: QUALITY METRICS CALCULATED~~~~~~~~~~~")
         print(f"===================================================================")

@@ -100,7 +100,10 @@ def profile_to_mat(session, protocol=None):
     # Get only the part after "sorting"
     if profile.sorter_path is not None:
         sorter_path = str(profile.sorter_path).split("sorting", 1)[1].lstrip("/\\")
+        short_path = profile.short_hash
     else:
         sorter_path = None
+        short_path  = None
 
-    return sorter_path
+    return sorter_path, short_path
+

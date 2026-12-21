@@ -10,7 +10,7 @@
 #SBATCH --mail-type=fail
 #SBATCH --mail-user=knoneman@pitt.edu
 #SBATCH --time=0-02:59:59
-#SBATCH --array=0-99
+#SBATCH --array=0-49
 
 echo "My SLURM_ARRAY_JOB_ID is $SLURM_ARRAY_JOB_ID."
 echo "My SLURM_ARRAY_TASK_ID is $SLURM_ARRAY_TASK_ID"
@@ -31,7 +31,8 @@ HELPERS_PATH=$(python -c "import config; print(config.HELPERS_PATH)")
 echo "======================================================"
 
 SESSION="${1}"
-PROBE_ID="${2:-2}"
+PROBE_ID="${2:-0}"
+PROBE_ID=$((PROBE_ID + 1)) # to adapt to matlab indexing
 PROTOCOL="${3:-np-ks4}"
 
 echo "SESSION    =  $SESSION"
@@ -44,25 +45,45 @@ echo "======================================================"
 ################### RUN SI to get PROFILE #######################
 
 echo "Retrieving protocol path........................"
-SORTER_PATH=$($CONDA_PREFIX/bin/python -c "
+RESULT=$($CONDA_PREFIX/bin/python -c "
 from main_pipeline import profile_to_mat
 
-print(profile_to_mat(
-    '${SESSION}', 
-    protocol='${PROTOCOL}.json' 
-))
+sorter_path, short_path = profile_to_mat('${SESSION}', protocol='${PROTOCOL}.json')
+print(sorter_path, short_path)
 ")
 
-echo "SORTER_PATH    =  '$SORTER_PATH'"
+SORTER_HASH=$(echo "$RESULT" | awk '{print $1}')
+SHORT_HASH=$(echo "$RESULT" | awk '{print $2}')
+
+echo "SORTER_HASH = '$SORTER_HASH'"
 echo "======================================================"
 
-#DATA_PATH="${RAW_DATA_PATH}/${SESSION}/tables/${SESSION}-${PROTOCOL}.mat"
-DATA_PATH="${RAW_DATA_PATH}/${SESSION}/tables/${SESSION}-${SORTER_PATH}.mat"
-FIG_PATH="${RAW_DATA_PATH}/${SESSION}/figs/${SORTER_PATH}/"
+DATA_PATH="${RAW_DATA_PATH}/${SESSION}/tables/${SESSION}-${SHORT_HASH}.mat"
+FIG_PATH="${RAW_DATA_PATH}/${SESSION}/figs/${SHORT_HASH}/"
 
 echo "DATA_PATH: $DATA_PATH"
 echo "FIG_PATH: $FIG_PATH"
 echo "======================================================"
+
+########################
+
+#ALIGN_TO="PURSUIT_TARG_ON"
+#TIME_BIN="-400,0"
+#
+#echo "Plotting RF Maps per cluster........................"
+#matlab -nodisplay <<EOF
+#addpath(genpath('matlab'));
+#addpath(genpath('$HELPERS_PATH'));
+#fprintf('Running ia_rfmpStim_RFMap for $1\n');
+#ia_rfmpStim_RFMap('$DATA_PATH', ...
+#    'PROBE_INDEX', $PROBE_ID, ...
+#    'FIG_PATH', '$FIG_PATH', ...
+#    'ALIGN_TO', '$ALIGN_TO', ...
+#    'TIME_BIN', [$TIME_BIN], ...
+#    'JOB_ID', str2double(getenv('SLURM_ARRAY_TASK_ID')),...
+#    'N_CHUNKS', str2double(getenv('SLURM_ARRAY_TASK_COUNT')));
+#exit
+#EOF
 
 ########################
 
@@ -78,8 +99,8 @@ echo "======================================================"
 #    'N_CHUNKS', str2double(getenv('SLURM_ARRAY_TASK_COUNT')));
 #exit
 #EOF
-
-########################
+#
+#########################
 
 echo "Plotting MDIR rasters per cluster........................"
 ALIGN="stim"
@@ -113,17 +134,16 @@ ia_mdirRasters('$DATA_PATH', ...
     'N_CHUNKS', str2double(getenv('SLURM_ARRAY_TASK_COUNT')));
 exit
 EOF
-
-########################
-
+#
+#########################
+#
 #echo "Plotting PURS rasters per cluster........................"
 #ALIGN="targ"
 #PURE_ONLY="0"
 #echo "ALL TRIALS, ALIGNED TO TARG"
 #matlab -nodisplay <<EOF
 #addpath(genpath('matlab'));
-#addpath(genpath('$HELPERS_PATH/plotting'));
-#addpath(genpath('$HELPERS_PATH/behavior'));
+#addpath(genpath('$HELPERS_PATH'));
 #fprintf('Running ia_pursRasters for $1\n');
 #ia_pursRasters('$DATA_PATH', ...
 #    'PROBE_INDEX', $PROBE_ID, ...

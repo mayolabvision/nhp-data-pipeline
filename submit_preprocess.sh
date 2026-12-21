@@ -4,7 +4,7 @@
 #SBATCH --cluster=smp
 #SBATCH --partition=high-mem
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=32
 #SBATCH --job-name=preproc
 #SBATCH --error=/ix1/pmayo/outfiles/out_%A_%a.out
 #SBATCH --output=/ix1/pmayo/outfiles/out_%A_%a.out
@@ -31,27 +31,6 @@ echo "PROBE_ID   =  $PROBE_ID"
 echo "PROTOCOL   =  $PROTOCOL"
 
 echo "======================================================"
-
-#################################################################
-################ Check that raw signal exists ###################
-
-module load matlab/R2023a
-NEV_PATH=$(python -c "import config; print(config.NEVUTIL_PATH)")
-RAW_DATA_PATH=$(python -c "import config; print(config.RAW_DATA_PATH)")
-PROBES_PATH=$(python -c "import config; print(config.PROBES_PATH)")
-DATA_PATH="${RAW_DATA_PATH}/${SESSION}"
-
-echo "Checking for raw signal in Ripple files..............."
-matlab -nodisplay <<EOF
-addpath(genpath('matlab'));
-addpath(genpath('${NEV_PATH}'));
-fprintf('Running rawRipple_to_binaryFile for ${SESSION}\n');
-rawRipple_to_binaryFile('${DATA_PATH}', '${PROBES_PATH}', $((PROBE_ID + 1)));
-exit
-EOF
-
-sleep 5
-echo "=================================================="
 
 #################################################################
 ##################### RUN SORTING ########################
