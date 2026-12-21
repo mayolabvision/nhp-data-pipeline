@@ -2,7 +2,7 @@
 #SBATCH --nodes=1
 #SBATCH --time=0-23:59:59
 #SBATCH --cluster=smp
-#SBATCH --partition=smp,high-mem
+#SBATCH --partition=smp
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=200G

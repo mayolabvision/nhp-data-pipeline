@@ -42,6 +42,28 @@ if [ "$N_PROBES" -eq 0 ]; then
     exit 1
 fi
 
-echo "$SESSION: $N_PROBES probe(s), submitting $STAGE"
-# --array given here overrides the #SBATCH --array line inside the script
-sbatch --array=0-$((N_PROBES - 1)) "slurm/submit_${STAGE}.sh" "$SESSION" "$PROTOCOL"
+# Partitions this stage can run on. If there is more than one, ask Slurm when the
+# job would start on each and use the earliest (H2P doesn't accept a list of
+# partitions). If a stage isn't listed here, its own #SBATCH --partition is used.
+case "$STAGE" in
+    preprocess) PARTITIONS="smp high-mem" ;;
+    *)          PARTITIONS="" ;;
+esac
+
+SCRIPT="slurm/submit_${STAGE}.sh"
+ARRAY="--array=0-$((N_PROBES - 1))"   # overrides the #SBATCH --array line in the script
+PARTITION_ARG=()
+BEST=""
+for P in $PARTITIONS; do
+    # --test-only submits nothing, it only prints the estimated start time
+    START=$(sbatch --test-only "$ARRAY" --partition="$P" "$SCRIPT" "$SESSION" "$PROTOCOL" 2>&1 \
+            | grep -oE "start at [0-9T:-]+" | head -1 | cut -d' ' -f3)
+    echo "  $P: estimated start ${START:-unknown}"
+    if [ -n "$START" ] && { [ -z "$BEST" ] || [[ "$START" < "$BEST" ]]; }; then
+        BEST="$START"
+        PARTITION_ARG=(--partition="$P")
+    fi
+done
+
+echo "$SESSION: $N_PROBES probe(s), submitting $STAGE ${PARTITION_ARG[*]}"
+sbatch "$ARRAY" "${PARTITION_ARG[@]}" "$SCRIPT" "$SESSION" "$PROTOCOL"
