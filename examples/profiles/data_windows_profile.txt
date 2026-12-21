@@ -64,15 +64,6 @@ function post_rec {
         return
     }
 
-    # Check the uploaded folder against its metadata.json on the cluster
-    # (missing .nev/.ns5, Neuropixel or CatGT folders, probe maps ...) so a
-    # problem shows up now instead of hours into a cluster job.
-    if (-not (check_cluster_session -fullSessionName $fullSessionName)) {
-        Write-Host "Aborting pipeline: fix the problems above, then re-run post_rec for '$session' (files already on the cluster are not copied again)." -ForegroundColor Red
-        Write-Host "========================================================="
-        return
-    }
-
     # Run the cluster processing pipeline (preprocessing, spike sorting, postprocessing, matlab table).
     submit_serial_jobs -session $fullSessionName -protocol $protocol
 
@@ -833,40 +824,6 @@ function set_cluster_permissions {
     ssh $sshUser "chmod -R g+rwx '$remoteDirLinux' 2>/dev/null"
 
     Write-Host "Permissions updated for $remoteDirLinux (files owned by other users may be skipped)." -ForegroundColor Green
-}
-
-# Runs `python3 pipeline/metadata.py check` on the cluster for this session's
-# folder: it checks metadata.json and that the folder holds the files the
-# metadata says it should. Returns $false only if real problems were found;
-# if the check itself can't run (e.g. no python3), it warns and returns $true
-# so the pipeline isn't blocked by the check.
-function check_cluster_session {
-    param(
-        [string]$fullSessionName
-    )
-
-    $remoteDataLinux = ($ClusterDataPath -replace '^[^:]+:', '') -replace '\\', '/'
-    $remoteSessionLinux = $remoteDataLinux.TrimEnd('/') + "/" + $fullSessionName
-
-    Write-Host "Checking $fullSessionName on the cluster against its metadata.json..." -ForegroundColor Cyan
-    # Out-Host sends the check's printout to the screen instead of into this
-    # function's return value.
-    ssh $sshUser "cd '$ClusterNHPipePath' && python3 pipeline/metadata.py check '$remoteSessionLinux'" | Out-Host
-    $code = $LASTEXITCODE
-
-    if ($code -eq 0) {
-        Write-Host "Session folder check passed." -ForegroundColor Green
-        Write-Host "........................................................."
-        return $true
-    } elseif ($code -eq 1) {
-        Write-Host "Session folder check found problems (listed above)." -ForegroundColor Red
-        Write-Host "........................................................."
-        return $false
-    } else {
-        Write-Host "Warning: the session folder check could not run (exit code $code). Continuing without it." -ForegroundColor Yellow
-        Write-Host "........................................................."
-        return $true
-    }
 }
 
 function data_to_cluster {

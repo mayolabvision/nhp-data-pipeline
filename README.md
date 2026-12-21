@@ -74,7 +74,7 @@ Every session folder needs a `metadata.json` saying who recorded it, which monke
 
 The form also has an optional **Notes** box (saved as `"notes"` in `metadata.json`) for anything worth knowing later, like "lost eye tracking in mdir2". The pipeline doesn't use it, but it travels with the data into the MATLAB struct (`S.metadata.notes`).
 
-**Checking a session:** the pipeline loads metadata through `pipeline/metadata.py`, which prints a warning for anything that looks wrong (it never stops a run). `check` also looks at the folder itself: every `.ns5` has its `.nev` and isn't empty, each Neuropixel probe has its `<folder>_imecN/` with `.ap.bin`/`.ap.meta`, the `catgt_<folder>/` sync-pulse files are there, Plexon probe maps exist in `/ix1/pmayo/probes`, and `sess_name` matches the folder name. `post_rec` runs this on the cluster right after the upload and stops before submitting jobs if it finds a problem. To run it by hand:
+**Checking a session:** the pipeline loads metadata through `pipeline/metadata.py`, which prints a warning for anything that looks wrong (it never stops a run). `check` also looks at the folder itself: every `.ns5` has its `.nev` and isn't empty, each Neuropixel probe has its `<folder>_imecN/` with `.ap.bin`/`.ap.meta`, the `catgt_<folder>/` sync-pulse files are there, Plexon probe maps exist in `/ix1/pmayo/probes`, and `sess_name` matches the folder name. To run it (on the cluster or any machine with Python):
 
 ```bash
 python3 pipeline/metadata.py check <session_folder>                   # metadata.json + folder contents
