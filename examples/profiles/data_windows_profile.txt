@@ -2,88 +2,117 @@
 # CONFIGURABLE SETTINGS (Modify These)
 # ======================================
 
+# Path to default metadata template
+$MetadataTemplatePath = "Y:NHPipe\metadata\kendra_scrappy_neuropixel_2probe.json"
+
+# Default protocol used by post_rec if -protocol isn't specified.
+# Options: "behav" (behavior-only), "fhc" (naset sorting), "np-ks4_fast" (Neuropixel, sorted with Kilosort4)
+$protocol = "behav"
+
 # Directories where data is stored
-$RawDataPath = "D:\"
+$LocalDataPath = "D:\"
 $ServerDataPath = "Z:\"
-$ProcessedDataPath = "Y:\lab_NHPdata-processed"
+$ProcessedDataPath = "X:\"
 $ClusterDataPath = "mayolab@h2p.crc.pitt.edu:\ix1\pmayo\lab_NHPdata\"
 
 # Directories where code and software are stored
-$PipelinePkgPath = "C:\Users\Rig2\nhp-data-pipeline\"
 $MatlabExePath = "C:\Program Files\MATLAB\R2019b\bin\matlab.exe"
-$ClusterNHPipePath = "/ihome/pmayo/mayolab/nhp-data-pipeline"
+$ClusterNHPipePath = "/ix1/pmayo/nhp-data-pipeline"
 
 # Remote ID and this machine's IP
 $sshUser = "mayolab@h2p.crc.pitt.edu"
 $localIP = "10.220.169.46"
 
-# Path to default metadata template
-$MetadataTemplatePath = "C:\Users\Rig2\Desktop\metadata_templates\kendra_scrappy_fhc.json"
+#################################################
+
+# =================================================
+# MAIN FUNCTIONS
+# =================================================
+
+function post_rec {
+     param(
+        [Parameter(Mandatory = $true)]
+        [string]$session,
+
+        [string]$protocol = $protocol
+    )
+
+    Write-Host "========================================================="
+
+    # Move this session's raw Ripple/Neuropixel files from the local machine to the shared server.
+    $targetFolder, $fullSessionName = organize_rawdata_files -session $session
+
+    # Create (or reopen) this session's metadata.json for hand-editing before anything else uses it.
+    create_metadata_json -targetFolder $targetFolder -session $session -MetadataTemplatePath $MetadataTemplatePath
+
+    # Neuropixel sessions ("_g0") may still be actively copying onto the server
+    # from the acquisition computer - wait for that to finish before pulling
+    # the whole folder up to the cluster, or we'd transfer a partial copy.
+    if ($fullSessionName -like "*_g0") {
+        wait_for_catgt_folder -targetFolder $targetFolder
+    }
+
+    # Transfer the session folder from the server to the cluster for processing.
+    # Called as a bare statement (not "$x = data_to_cluster ...") so scp's live
+    # progress output isn't captured/buffered - see the note on
+    # $script:dataToClusterSucceeded inside data_to_cluster for why.
+    data_to_cluster -fullSessionName $fullSessionName
+
+    if (-not $script:dataToClusterSucceeded) {
+        Write-Host "Aborting pipeline: data_to_cluster failed for session '$session'. Not running submit_serial_jobs or cluster_to_server." -ForegroundColor Red
+        Write-Host "========================================================="
+        return
+    }
+
+    # Run the cluster processing pipeline (preprocessing, spike sorting, postprocessing, matlab table).
+    submit_serial_jobs -session $fullSessionName -protocol $protocol
+
+    # Sync the processed results back down from the cluster to shared server. 
+    cluster_to_server -session $fullSessionName
+
+    Write-Host "========================================================="
+}
+
+###################################################
 
 # =================================================
 # PROCESSING FUNCTIONS (Do Not Modify Unless Needed)
 # =================================================
 
-function find_rawdata_files {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$sessionName
-    )
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~ ORGANIZE DATA ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ 
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-    if (-not $RawDataPath) {
-        Write-Host "Error: `$RawDataPath is not set." -ForegroundColor Red
-        return
-    }
-
-    # Build variants: with underscores as-is, and collapsed (underscores removed)
-    $variants = @($sessionName, ($sessionName -replace "_",""))
-
-    # Build regex patterns for each variant
-    $patterns = $variants | ForEach-Object {
-        "^{0}(?![0-9])" -f [Regex]::Escape($_)
-    }
-
-    Get-ChildItem -Path $RawDataPath -File |
-        Where-Object {
-            $name = $_.BaseName
-            $patterns | ForEach-Object { if ($name -match $_) { return $true } }
-            return $false
-        } |
-        Select-Object -ExpandProperty Name
-}
+# Copies this session's raw recording files off the local acquisition machine
+# ($LocalDataPath) and onto the shared server ($ServerDataPath), picking the
+# right destination folder depending on whether a Neuropixel recording was
+# also taken for this session. This is the first step run by post_rec.
 
 function organize_rawdata_files {
     param(
         [Parameter(Mandatory = $true)]
-        [string]$sessionName
+        [string]$session
     )
 
-    if (-not $RawDataPath) {
-        Write-Host "Error: `$RawDataPath is not set." -ForegroundColor Red
+    if (-not $LocalDataPath) {
+        Write-Host "Error: `$LocalDataPath is not set." -ForegroundColor Red
         return
     }
 
-    Write-Host "Copying Ripple files from $RawDataPath to $ServerDataPath..." -ForegroundColor Cyan
-
-    # Find files
-    $files = find_rawdata_files $sessionName
-
-    if (-not $files) {
-        Write-Host "No files found for session '$sessionName'" -ForegroundColor Yellow
-        return
-    }
-
-    # Check if the neuropixel folder (sessionName_g0) exists
-    $fullSessionName = ($sessionName + "_g0")
-    $targetFolder = Join-Path $ServerDataPath ($sessionName + "_g0")
+    # Neuropixel recordings produce a companion folder named "<session>_g0" on
+    # the server. If that folder exists, this was a combined Ripple + Neuropixel
+    # session, so the Ripple files should land alongside it instead of in their
+    # own folder.
+    $fullSessionName = ($session + "_g0")
+    $targetFolder = Join-Path $ServerDataPath ($session + "_g0")
 
     if (Test-Path -Path $targetFolder -PathType Container) {
         # If neuropixel folder exists, use it
         Write-Host "Neuropixel folder exists. Using target: $targetFolder"
     } else {
-        # If neuropixel folder doesn't exist, use the default sessionName folder
-        $fullSessionName = $sessionName
-        $targetFolder = Join-Path $ServerDataPath $sessionName
+        # If neuropixel folder doesn't exist, use the default session folder
+        $fullSessionName = $session
+        $targetFolder = Join-Path $ServerDataPath $session
 
         # Create folder if it doesn't exist
         if (-not (Test-Path $targetFolder)) {
@@ -92,27 +121,146 @@ function organize_rawdata_files {
         }
     }
 
-    foreach ($f in $files) {
-        $sourcePath = Join-Path $RawDataPath $f
+    Write-Host "Required data format: folder '$fullSessionName' at '$targetFolder' must contain all Ripple files (.nev, .ns5, .xfg), and if collected, imec data (CatGT sync pulses, imec LFP/AP files for each probe)." -ForegroundColor Cyan
 
-        Write-Host "Copying $f to $targetFolder ..."
-        robocopy (Split-Path $sourcePath -Parent) $targetFolder $f /Z /MT:5 /V /XO /A-:SH | Out-Null
+    Write-Host "Copying Ripple files from $LocalDataPath to $ServerDataPath..." -ForegroundColor Cyan
+    Write-Host "Note: this only COPIES the local Ripple data to the server - it does not move or delete anything from $LocalDataPath. You need to periodically clear out old session files from $LocalDataPath yourself, or the local data drive will fill up." -ForegroundColor Cyan
+
+    # Find files
+    $files = find_rawdata_files $session
+
+    if (-not $files) {
+        Write-Host "No files found for session '$session'. Ignore this warning if you manually moved the data to the server." -ForegroundColor Yellow
     }
 
-    # Return the resolved target folder
+    # robocopy each matched raw file from the local drive into the resolved
+    # server target folder. /Z enables restartable copies, /MT:5 multithreads,
+    # /XO skips files that are already up to date on the destination.
+    # This is a copy, not a move - the source files on $LocalDataPath are left in place.
+    # Skipped entirely if no raw files were found for this session.
+    if ($files) {
+        foreach ($f in $files) {
+            $sourcePath = Join-Path $LocalDataPath $f
+
+            Write-Host "Copying $f to $targetFolder ..."
+            robocopy (Split-Path $sourcePath -Parent) $targetFolder $f /Z /MT:5 /V /XO /A-:SH | Out-Null
+        }
+    }
+
+    # Return the resolved target folder and session name so post_rec can pass
+    # them on to the later pipeline steps (metadata creation, cluster transfer).
     return @($targetFolder, $fullSessionName)
     Write-Host "File copying to server complete ..." -ForegroundColor Green
     Write-Host "........................................................."
 }
 
+# Looks in $LocalDataPath for raw recording files belonging to this session and
+# returns their filenames. Matches on filenames that start with the session
+# name (e.g. "test1_..."), also tolerating a variant with underscores removed
+# (e.g. "test1..." vs "test_1..."), since recording software isn't always
+# consistent about underscores. The lookahead "(?![0-9])" prevents session
+# "test1" from also matching files for "test10".
+
+function find_rawdata_files {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$session
+    )
+
+    if (-not $LocalDataPath) {
+        Write-Host "Error: `$LocalDataPath is not set." -ForegroundColor Red
+        return
+    }
+
+    # Build variants: with underscores as-is, and collapsed (underscores removed)
+    $variants = @($session, ($session -replace "_",""))
+
+    # Build regex patterns for each variant
+    $patterns = $variants | ForEach-Object {
+        "^{0}(?![0-9])" -f [Regex]::Escape($_)
+    }
+
+    Get-ChildItem -Path $LocalDataPath -File |
+        Where-Object {
+            $name = $_.BaseName
+            $patterns | ForEach-Object { if ($name -match $_) { return $true } }
+            return $false
+        } |
+        Select-Object -ExpandProperty Name
+}
+
+# Blocks until a subfolder starting with "catgt" appears inside $targetFolder
+# (e.g. Z:\kendra_scrappy_0177a_g0\catgt_kendra_scrappy_0177a_g0), checking
+# every $checkIntervalSeconds but only printing a status line every
+# $reportIntervalSeconds so it doesn't spam the console. Used for Neuropixel
+# ("_g0") sessions before data_to_cluster: the acquisition computer only
+# creates this "catgt_*" subfolder once it has finished copying the raw data
+# onto the server, so its appearance is the actual signal that the transfer
+# is done. If it's already there the very first time we check, we continue
+# immediately with no extra wait. Otherwise, once it does appear, waits an
+# extra $settleMinutes before returning, as a buffer in case the "catgt_*"
+# folder itself is still being written to right after it first appears.
+function wait_for_catgt_folder {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$targetFolder,
+
+        [int]$checkIntervalSeconds = 60,
+
+        [int]$reportIntervalSeconds = 600,
+
+        [int]$settleMinutes = 5
+    )
+
+    Write-Host "Waiting for a 'catgt_*' subfolder to appear in '$targetFolder' (signals the other computer has finished copying) before transferring it to the cluster..." -ForegroundColor Cyan
+
+    $elapsedSinceReport = 0
+    $isFirstCheck = $true
+
+    while ($true) {
+        $catgtFolder = Get-ChildItem -Path $targetFolder -Directory -Filter "catgt*" -ErrorAction SilentlyContinue | Select-Object -First 1
+
+        if ($catgtFolder) {
+            if ($isFirstCheck) {
+                Write-Host "Found '$($catgtFolder.Name)' already present. Continuing without waiting." -ForegroundColor Green
+            } else {
+                Write-Host "Found '$($catgtFolder.Name)'. Waiting $settleMinutes more minute(s) before continuing..." -ForegroundColor Green
+                Start-Sleep -Seconds ($settleMinutes * 60)
+            }
+            break
+        }
+
+        $isFirstCheck = $false
+
+        if ($elapsedSinceReport -ge $reportIntervalSeconds) {
+            Write-Host "Still no 'catgt_*' subfolder yet. Still checking every $checkIntervalSeconds second(s)..."
+            $elapsedSinceReport = 0
+        }
+
+        Start-Sleep -Seconds $checkIntervalSeconds
+        $elapsedSinceReport += $checkIntervalSeconds
+    }
+}
+
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~ TRACK METADATA ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+# Ensures this session's server folder ($targetFolder) has a metadata.json
+# describing the recording, then opens it in Notepad so the user can fill it
+# in/edit it by hand before the data goes any further in the pipeline. If a
+# metadata.json doesn't already exist, one is seeded from the template at
+# $MetadataTemplatePath (configured at the top of this profile).
 
 function create_metadata_json {
     param(
-        [string]$sessionName,
+        [string]$session,
         [string]$MetadataTemplatePath,
         [string]$targetFolder
     )
 
+    # In case this is called on its own before organize_rawdata_files has created it
     if (-not (Test-Path $targetFolder)) {
         New-Item -ItemType Directory -Path $targetFolder -Force | Out-Null
     }
@@ -128,11 +276,38 @@ function create_metadata_json {
         Write-Host "Opening existing metadata.json file." -ForegroundColor Cyan
     }
 
-    # Open in Notepad for user editing
+    Write-Host "Edit the metadata.json file that just opened in Notepad to accurately reflect this recording. Take your time - make sure the values are correct and that the file still follows valid JSON formatting. When you are done, click Save and close Notepad; the pipeline will then continue to the next step. If you ever need to edit this metadata later, just re-run the pipeline on this session and it will re-open metadata.json for you." -ForegroundColor Cyan
+
+    # Open in Notepad and wait for the user to close it before continuing the
+    # pipeline, so whatever they enter is saved before later steps run.
     Start-Process notepad $jsonFilePath -Wait
 
     Write-Host "Metadata JSON saved to $jsonFilePath" -ForegroundColor Green
     Write-Host "........................................................."
+}
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~ COPY TO CLUSTER ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+# Recursively grants the lab group read/write/execute permissions on a
+# cluster directory. Used both right after the initial transfer and after
+# every pipeline stage, so that whatever has been produced so far is always
+# accessible to others - even if a later stage fails partway through.
+function set_cluster_permissions {
+    param(
+        [string]$remoteDirLinux
+    )
+
+    # 2>/dev/null suppresses chmod's own "Operation not permitted" lines for
+    # files owned by someone else's job that this account can't re-permission
+    # - expected in a shared cluster directory, not a real error. Because of
+    # that, chmod's exit code is no longer a reliable success/failure signal
+    # here, so this is just a best-effort pass rather than something that
+    # warns on a non-zero exit.
+    ssh $sshUser "chmod -R g+rwx '$remoteDirLinux' 2>/dev/null"
+
+    Write-Host "Permissions updated for $remoteDirLinux (files owned by other users may be skipped)." -ForegroundColor Green
 }
 
 function data_to_cluster {
@@ -143,66 +318,135 @@ function data_to_cluster {
     $sourceDir = "$ServerDataPath$fullSessionName"
     $remoteDir = "$ClusterDataPath$fullSessionName"
 
-    Write-Host "Copying data folder to $remoteDir..." -ForegroundColor Cyan
-    
-    scp -rp $sourceDir $remoteDir
-    
+    # ssh/test/ls run *on* the Linux cluster, so they need a forward-slash path
+    # with no drive letter/user@host prefix. $remoteDir keeps the Windows-style
+    # backslashes since that's the form scp expects on this end.
+    $remoteDirLinux = ($remoteDir -replace '^[^:]+:', '') -replace '\\', '/'
+
+    # Make sure the remote folder exists first (no-op if it's already there).
+    # We then always copy items one at a time below instead of ever doing a
+    # single bulk `scp -r` of the whole directory - that gave no per-file
+    # progress output at all (nothing prints until the entire, possibly
+    # hours-long, transfer finishes) and also risked scp nesting the whole
+    # folder inside an already-existing destination (producing a
+    # .../$fullSessionName/$fullSessionName folder on the cluster).
+    ssh $sshUser "mkdir -p '$remoteDirLinux'"
+
+    Write-Host "Checking cluster folder for files to send: $remoteDir..." -ForegroundColor Cyan
+
+    # Tracks whether every scp actually succeeded. Written to $script:scope
+    # (checked by post_rec afterward) instead of a normal `return` value,
+    # because capturing a function's return value (`$x = data_to_cluster ...`)
+    # makes PowerShell buffer everything the function's native commands print
+    # instead of letting them write straight to the console - which silently
+    # kills scp's live progress/percentage meter. Calling this function as a
+    # bare statement (no "$x =") keeps scp's output fully live.
+    $script:dataToClusterSucceeded = $true
+
+    $localItems = Get-ChildItem -Path $sourceDir -Name
+    $remoteItems = (ssh $sshUser "ls -1 '$remoteDirLinux'") -split "`n" | Where-Object { $_ }
+
+    # metadata.json is handled separately below (always re-copied), so
+    # don't also treat it as "missing" here even if it's already remote.
+    $missingItems = $localItems | Where-Object { ($remoteItems -notcontains $_) -and ($_ -ne "metadata.json") }
+
+    if (-not $missingItems) {
+        Write-Host "All other files already present on the cluster. Nothing else to copy." -ForegroundColor Yellow
+    } else {
+        foreach ($item in $missingItems) {
+            $localItemPath = Join-Path $sourceDir $item
+            Write-Host "Copying '$item' to $remoteDir ..."
+            scp -rp $localItemPath $remoteDir
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "Error: scp failed while copying '$item' to $remoteDir." -ForegroundColor Red
+                $script:dataToClusterSucceeded = $false
+            }
+        }
+    }
+
+    # metadata.json can be hand-edited at any time (e.g. by re-running the
+    # pipeline just to reopen and update it), so always re-copy it here even
+    # though it may already exist on the cluster - unlike the raw data files
+    # above, it's small and its whole point is to reflect whatever was most
+    # recently edited.
+    $localMetadataPath = Join-Path $sourceDir "metadata.json"
+    if (Test-Path $localMetadataPath -PathType Leaf) {
+        Write-Host "Copying metadata.json to $remoteDir (always refreshed) ..."
+        scp -p $localMetadataPath $remoteDir
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Error: scp failed while copying metadata.json to $remoteDir." -ForegroundColor Red
+            $script:dataToClusterSucceeded = $false
+        }
+    }
+
+    if (-not $script:dataToClusterSucceeded) {
+        Write-Host "Transfer FAILED for session: $fullSessionName" -ForegroundColor Red
+        Write-Host "........................................................."
+        return
+    }
+
     Write-Host "Transfer complete for session: $fullSessionName" -ForegroundColor Green
 
     #----------------------------------------------------
     Write-Host "Setting group read/write/execute permissions on remote directory..." -ForegroundColor Cyan
-    
-    # Convert to Linux path
-    $remoteDirLinux = ($remoteDir -replace '^[^:]+:', '') -replace '\\', '/'
-    ssh $sshUser "chmod -R g+rwx '$remoteDirLinux'"
 
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "Permissions updated successfully for $fullSessionName" -ForegroundColor Green
-    } else {
-        Write-Host "Warning: chmod command failed to execute on the remote host." -ForegroundColor Red
-    }
+    set_cluster_permissions -remoteDirLinux $remoteDirLinux
 
     Write-Host "........................................................."
 }
 
-function cluster_to_shared {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$sessionName
-    )
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ THE NHPIPELINE ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ 
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-    $localSessionDir = Join-Path $ProcessedDataPath $sessionName
-
-    # Create the local session folder if it doesn't exist
-    if (-not (Test-Path $localSessionDir)) {
-        New-Item -ItemType Directory -Path $localSessionDir -Force | Out-Null
-        Write-Host "Created local directory: $localSessionDir" -ForegroundColor Green
-    } else {
-        Write-Host "Local directory already exists: $localSessionDir" -ForegroundColor Yellow
-    }
-
-    # Define remote 'tables' path
-    Write-Host "Copying remote 'tables' directory to $localSessionDir..." -ForegroundColor Cyan
-    $remoteFigsDir = "$ClusterDataPath$sessionName\tables"
-    scp -rp $remoteFigsDir $localSessionDir
-
-    Write-Host "Copy complete for session: $sessionName" -ForegroundColor Green
-    Write-Host "........................................................."
-}
+# Runs the actual processing pipeline on the cluster, in order, via sbatch:
+#   1. PREPROCESSING  (smp partition, CPU)
+#   2. SPIKE SORTING  (gpu partition, needs a GPU for the sorter)
+#   3. POSTPROCESSING (smp partition, CPU)
+#   4. MATLAB TABLE   (smp partition, CPU)
+#   5. PLOTS          (smp partition, CPU) - run once per probe (0 and 1)
+# Stages 2, 3, and 5 are skipped for "behav"/"fhc" protocols, since those
+# sessions have no Neuropixel probe data to sort/postprocess/plot - only
+# preprocessing and the matlab table run for them.
+# Each stage is submitted with sbatch, then this function blocks (via
+# Wait-ForJobCompletion) until that stage's job finishes on the cluster before
+# submitting the next one, since each stage depends on the previous stage's output.
 
 function submit_serial_jobs {
     param (
-        [string]$sessionName,
-        [string]$protocolName
+        [string]$session,
+        [string]$protocol
     )
 
-    # Helper function to check job status
+    # Same folder data_to_cluster copied the session to - permissions are
+    # re-applied here after every stage below.
+    $remoteDir = "$ClusterDataPath$session"
+    $remoteDirLinux = ($remoteDir -replace '^[^:]+:', '') -replace '\\', '/'
+
+    # Polls squeue over ssh every $checkInterval seconds until $jobId (and any
+    # of its array sub-tasks, e.g. "23676025_0", "23676025_1") no longer shows
+    # up - i.e. it left the queue, could be success OR failure - printing a
+    # status message every $printInterval seconds so the wait doesn't look
+    # hung. $partition matters because gpu jobs are queued on a separate
+    # scheduler queue ("squeue -M gpu") from the default smp partition.
+    # Once the job leaves the queue, squeue can no longer tell us whether it
+    # actually succeeded, so we then query sacct (SLURM's accounting DB, which
+    # keeps a record of finished jobs) for its final State/ExitCode. If
+    # -requireSuccess is set (the default), returns $true only if every
+    # row sacct reports is COMPLETED, $false for anything else (FAILED,
+    # TIMEOUT, OUT_OF_MEMORY, CANCELLED, etc.), so the caller can stop the
+    # pipeline instead of running the next stage on bad/missing output. If
+    # -requireSuccess is $false, the sacct check is purely informational -
+    # this just waits for the job (and all its sub-tasks) to no longer be
+    # queued/running and always returns $true, for stages where all that
+    # matters is that the job(s) finished, not whether they succeeded.
     function Wait-ForJobCompletion {
         param (
             [string]$jobId,
             [string]$sshUser,
             [ValidateSet("smp", "gpu")]
-            [string]$partition = "smp"
+            [string]$partition = "smp",
+            [bool]$requireSuccess = $true
         )
 
         Write-Host "Waiting for job $jobId to finish on partition '$partition'..." -ForegroundColor Cyan
@@ -212,18 +456,21 @@ function submit_serial_jobs {
         $elapsed = 0
 
         while ($true) {
-            # Build the squeue command based on partition type
+            # %i prints the actual per-task Job ID (e.g. "23676025_0" for
+            # array tasks), and the regex anchors on the base ID followed by
+            # either "_" (an array task) or end-of-line (a plain job), so
+            # every sub-task has to leave the queue before this exits - not
+            # just whichever one happens to match first.
             if ($partition -eq "gpu") {
-                $squeueCmd = "squeue -M gpu -h -o '%A' | grep '^$jobId'"
+                $squeueCmd = "squeue -M gpu -h -o '%i' | grep -E '^${jobId}(_|`$)'"
             } else {
-                $squeueCmd = "squeue -h -o '%A' | grep '^$jobId'"
+                $squeueCmd = "squeue -h -o '%i' | grep -E '^${jobId}(_|`$)'"
             }
 
-            # Query all job IDs still active that start with the base ID (to include _0, _1, etc.)
             $status = ssh $sshUser $squeueCmd 2>$null
 
             if ([string]::IsNullOrWhiteSpace($status)) {
-                Write-Host "Job $jobId has finished." -ForegroundColor Green
+                Write-Host "Job $jobId has left the queue. Checking final status via sacct..." -ForegroundColor Cyan
                 break
             }
 
@@ -236,96 +483,320 @@ function submit_serial_jobs {
             Start-Sleep -Seconds $checkInterval
             $elapsed += $checkInterval
         }
+
+        # -X restricts sacct to the job allocation itself (skip individual job
+        # steps), -n drops the header, --parsable2 pipe-delimits fields cleanly.
+        # For an array job, "-j $jobId" returns one row per sub-task.
+        $sacctCmd = "sacct -j $jobId -X -n -o State,ExitCode --parsable2"
+        $sacctOutput = ssh $sshUser $sacctCmd 2>$null
+        $sacctLines = $sacctOutput -split "`n" | Where-Object { $_ }
+
+        if (-not $requireSuccess) {
+            Write-Host "Job $jobId (and any sub-tasks) finished - not checking whether it succeeded." -ForegroundColor Green
+            if ($sacctLines) {
+                $sacctLines | ForEach-Object { Write-Host "  $_" }
+            }
+            return $true
+        }
+
+        $failedLines = $sacctLines | Where-Object { $_ -notmatch '^COMPLETED' }
+
+        if ((-not $sacctLines) -or $failedLines) {
+            Write-Host "Job $jobId did NOT complete successfully:" -ForegroundColor Red
+            if ($sacctLines) {
+                $sacctLines | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+            } else {
+                Write-Host "  (sacct returned no record for this job)" -ForegroundColor Red
+            }
+            return $false
+        }
+
+        Write-Host "Job $jobId completed successfully." -ForegroundColor Green
+        return $true
     }
 
-    Write-Host "Submitting jobs for session '$sessionName' with protocol '$protocolName'..." -ForegroundColor Cyan
+    Write-Host "Submitting jobs for session '$session' with protocol '$protocol'..." -ForegroundColor Cyan
 
-    <#
+    # "behav" and "fhc" sessions are pure behavioral/FHC recordings with no
+    # spike data to sort, so spike sorting (stage 2) and postprocessing
+    # (stage 3) don't apply - only preprocessing and the matlab table run.
+    $skipSpikeSortingStages = ($protocol -in @("behav", "fhc"))
+
+    # ---- 1. PREPROCESSING (smp) ----
+    # Runs submit_preprocess.sh on the cluster to prep the raw data
+    # (e.g. filtering/formatting) before spike sorting can run on it.
     Write-Host "PREPROCESSING.........................................."
-    $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_preprocess.sh $sessionName $protocolName"
+    $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_preprocess.sh $session $protocol"
     $submitOutput = ssh $sshUser $submitCmd
 
     if ($submitOutput -match 'Submitted batch job (\d+)') {
         $jobId = $matches[1]
         Write-Host "Submitted job ID: $jobId" -ForegroundColor Green
 
-        Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "smp"
+        # submit_preprocess.sh submits a 2-task array job (e.g. "<jobId>_0"
+        # and "<jobId>_1") - we only need to know both have finished, not
+        # whether they succeeded, hence -requireSuccess $false.
+        $stageSucceeded = Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "smp" -requireSuccess $false
+
+        # Fix permissions after every stage - success or failure - so whatever
+        # was produced so far stays accessible even if the pipeline stops here.
+        set_cluster_permissions -remoteDirLinux $remoteDirLinux
+
+        if (-not $stageSucceeded) {
+            Write-Host "Aborting pipeline: PREPROCESSING failed for session '$session'." -ForegroundColor Red
+            return
+        }
     } else {
         Write-Host "Failed to parse job ID from submission output:" -ForegroundColor Red
         Write-Host $submitOutput
         return
     }
 
-    Write-Host "SPIKE SORTING.........................................."
-    $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_sorting.sh $sessionName $protocolName"
-    $submitOutput = ssh $sshUser $submitCmd
+    if (-not $skipSpikeSortingStages) {
+        # ---- 2. SPIKE SORTING (gpu) ----
+        # Runs submit_sorting.sh on the gpu partition, since the spike sorter
+        # needs a GPU. Depends on the preprocessed output from stage 1.
+        Write-Host "SPIKE SORTING.........................................."
+        $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_sorting.sh $session $protocol"
+        $submitOutput = ssh $sshUser $submitCmd
 
-    if ($submitOutput -match 'Submitted batch job (\d+)') {
-        $jobId = $matches[1]
-        Write-Host "Submitted job ID: $jobId" -ForegroundColor Green
+        if ($submitOutput -match 'Submitted batch job (\d+)') {
+            $jobId = $matches[1]
+            Write-Host "Submitted job ID: $jobId" -ForegroundColor Green
 
-        Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "gpu"
+            # Same philosophy as PREPROCESSING: just wait for the job (and any
+            # sub-tasks) to finish, don't gate on whether it succeeded.
+            $stageSucceeded = Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "gpu" -requireSuccess $false
+
+            # Fix permissions after every stage - success or failure - so whatever
+            # was produced so far stays accessible even if the pipeline stops here.
+            set_cluster_permissions -remoteDirLinux $remoteDirLinux
+
+            if (-not $stageSucceeded) {
+                Write-Host "Aborting pipeline: SPIKE SORTING failed for session '$session'." -ForegroundColor Red
+                return
+            }
+        } else {
+            Write-Host "Failed to parse job ID from submission output:" -ForegroundColor Red
+            Write-Host $submitOutput
+            return
+        }
+
+        # ---- 3. POSTPROCESSING (smp) ----
+        # Runs submit_postprocess.sh back on the smp (CPU) partition to clean up
+        # and package the spike sorting output from stage 2.
+        Write-Host "POSTPROCESSING.........................................."
+        $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_postprocess.sh $session $protocol"
+        $submitOutput = ssh $sshUser $submitCmd
+
+        if ($submitOutput -match 'Submitted batch job (\d+)') {
+            $jobId = $matches[1]
+            Write-Host "Submitted job ID: $jobId" -ForegroundColor Green
+
+            # Same philosophy as PREPROCESSING: just wait for the job (and any
+            # sub-tasks) to finish, don't gate on whether it succeeded.
+            $stageSucceeded = Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "smp" -requireSuccess $false
+
+            # Fix permissions after every stage - success or failure - so whatever
+            # was produced so far stays accessible even if the pipeline stops here.
+            set_cluster_permissions -remoteDirLinux $remoteDirLinux
+
+            if (-not $stageSucceeded) {
+                Write-Host "Aborting pipeline: POSTPROCESSING failed for session '$session'." -ForegroundColor Red
+                return
+            }
+        } else {
+            Write-Host "Failed to parse job ID from submission output:" -ForegroundColor Red
+            Write-Host $submitOutput
+            return
+        }
     } else {
-        Write-Host "Failed to parse job ID from submission output:" -ForegroundColor Red
-        Write-Host $submitOutput
-        return
+        Write-Host "Skipping SPIKE SORTING and POSTPROCESSING for protocol '$protocol'." -ForegroundColor Yellow
     }
 
-    Write-Host "POSTPROCESSING.........................................."
-    $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_postprocess.sh $sessionName $protocolName"
-    $submitOutput = ssh $sshUser $submitCmd
-
-    if ($submitOutput -match 'Submitted batch job (\d+)') {
-        $jobId = $matches[1]
-        Write-Host "Submitted job ID: $jobId" -ForegroundColor Green
-
-        Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "smp"
-    } else {
-        Write-Host "Failed to parse job ID from submission output:" -ForegroundColor Red
-        Write-Host $submitOutput
-        return
-    }
-    #>
-
+    # ---- 4. MATLAB TABLE (smp) ----
+    # Runs submit_matlabTbl.sh on the smp partition to build the final MATLAB
+    # results table from the fully processed data (output of stage 3).
     Write-Host "MATLAB TABLE.........................................."
-    $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_matlabTbl.sh $sessionName $protocolName"
+    $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_matlabTbl.sh $session $protocol"
     $submitOutput = ssh $sshUser $submitCmd
 
     if ($submitOutput -match 'Submitted batch job (\d+)') {
         $jobId = $matches[1]
         Write-Host "Submitted job ID: $jobId" -ForegroundColor Green
 
-        # Wait for it to finish
-        Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "smp"
+        # Same philosophy as PREPROCESSING: just wait for the job (and any
+        # sub-tasks) to finish, don't gate on whether it succeeded.
+        $stageSucceeded = Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "smp" -requireSuccess $false
+
+        # Fix permissions after every stage - success or failure - so whatever
+        # was produced so far stays accessible even if the pipeline stops here.
+        set_cluster_permissions -remoteDirLinux $remoteDirLinux
+
+        if (-not $stageSucceeded) {
+            Write-Host "Aborting pipeline: MATLAB TABLE failed for session '$session'." -ForegroundColor Red
+            return
+        }
     } else {
         Write-Host "Failed to parse job ID from submission output:" -ForegroundColor Red
         Write-Host $submitOutput
         return
     }
 
-    Write-Host "All jobs completed for session '$sessionName'!" -ForegroundColor Green
+    if (-not $skipSpikeSortingStages) {
+        # ---- 5. PLOTS (smp) ----
+        # Runs submit_plots.sh once per probe (0 and 1) on the smp partition
+        # to generate plots from the finished MATLAB table. Both probes are
+        # submitted right away rather than one-then-wait-then-the-other,
+        # since they run independently of each other - then this waits for
+        # both jobs to finish before the pipeline is done.
+        Write-Host "PLOTS.........................................."
+
+        $plotJobIds = @()
+        $plotSubmitFailed = $false
+
+        foreach ($probe in @(0, 1)) {
+            $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_plots.sh $session $probe $protocol"
+            $submitOutput = ssh $sshUser $submitCmd
+
+            if ($submitOutput -match 'Submitted batch job (\d+)') {
+                $jobId = $matches[1]
+                Write-Host "Submitted job ID: $jobId (probe $probe)" -ForegroundColor Green
+                $plotJobIds += $jobId
+            } else {
+                Write-Host "Failed to parse job ID from submission output for probe ${probe}:" -ForegroundColor Red
+                Write-Host $submitOutput
+                $plotSubmitFailed = $true
+            }
+        }
+
+        if ($plotSubmitFailed) {
+            Write-Host "Aborting pipeline: failed to submit one or more PLOTS jobs for session '$session'." -ForegroundColor Red
+            return
+        }
+
+        # Same philosophy as the other stages: just wait for both probes'
+        # jobs to finish, don't gate on whether they succeeded.
+        foreach ($jobId in $plotJobIds) {
+            Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "smp" -requireSuccess $false | Out-Null
+        }
+
+        # Fix permissions after every stage - success or failure - so whatever
+        # was produced so far stays accessible even if the pipeline stops here.
+        set_cluster_permissions -remoteDirLinux $remoteDirLinux
+    } else {
+        Write-Host "Skipping PLOTS for protocol '$protocol'." -ForegroundColor Yellow
+    }
+
+    Write-Host "All jobs completed for session '$session'!" -ForegroundColor Green
 }
 
-############################################################################################################################
-function post_rip {
-     param(
-        [Parameter(Mandatory = $true)]
-        [string]$sessionName,
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~ CLUSTER TO SERVER ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ 
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+# Pulls this session's processed results down from the cluster
+# ($ClusterDataPath$session) into the local processed-data archive
+# ($ProcessedDataPath$session), so results can be browsed locally
+# without needing to ssh into the cluster every time.
+#
+# Two things this deliberately does NOT do a plain recursive copy of:
+#   1. Raw data files (.nev/.ns5/.xfg/.bin) and anything under a "preprocess"
+#      subfolder are skipped entirely - those are huge, already live on the
+#      server/cluster, and don't need a third local copy.
+#   2. Anything already present locally with a matching size and
+#      modification time is left alone, so re-running this after the first
+#      sync only pulls down what's new or changed instead of re-transferring
+#      the whole tree every time.
+
+function cluster_to_server {
+    param(
         [Parameter(Mandatory = $true)]
-        [string]$protocolName
+        [string]$session
     )
 
-    Write-Host "========================================================="
-    $targetFolder, $fullSessionName = organize_rawdata_files -sessionName $sessionName
+    $remoteDir = "$ClusterDataPath$session"
+    $remoteDirLinux = ($remoteDir -replace '^[^:]+:', '') -replace '\\', '/'
+    $localSessionDir = Join-Path $ProcessedDataPath $session
 
-    create_metadata_json -targetFolder $targetFolder -sessionName $sessionName -MetadataTemplatePath $MetadataTemplatePath
+    if (-not (Test-Path $localSessionDir)) {
+        New-Item -ItemType Directory -Path $localSessionDir -Force | Out-Null
+        Write-Host "Created local directory: $localSessionDir" -ForegroundColor Green
+    }
 
-    data_to_cluster -fullSessionName $fullSessionName
+    Write-Host "Checking cluster folder for files to sync: $remoteDir..." -ForegroundColor Cyan
 
-    submit_serial_jobs -sessionName $sessionName -protocolName $protocolName
+    # List every file under the remote session folder, skipping raw data
+    # extensions and anything under a "preprocess" folder, printing
+    # "<size-bytes> <mtime-epoch> <path-relative-to-session-folder>" per line.
+    # LC_ALL=C keeps the number formatting (decimal point) consistent
+    # regardless of the remote shell's locale.
+    $findCmd = "LC_ALL=C find '$remoteDirLinux' -type f -not -path '*/preprocess/*' -not \( -iname '*.nev' -o -iname '*.ns5' -o -iname '*.ns2' -o -iname '*.xfg' -o -iname '*.bin' \) -printf '%s %T@ %P\n'"
+    $remoteListing = ssh $sshUser $findCmd 2>$null
+    $remoteLines = $remoteListing -split "`n" | Where-Object { $_ }
 
-    cluster_to_shared -sessionName $sessionName
+    if (-not $remoteLines) {
+        Write-Host "No syncable files found on the cluster for session '$session' (or everything is excluded)." -ForegroundColor Yellow
+        Write-Host "........................................................."
+        return
+    }
 
-    Write-Host "========================================================="
+    $copiedCount = 0
+    $skippedCount = 0
+
+    foreach ($line in $remoteLines) {
+        # Limit to 3 fields so spaces inside the relative path aren't split on
+        $parts = $line -split ' ', 3
+        if ($parts.Count -lt 3) { continue }
+
+        $remoteSize = [int64]$parts[0]
+        $remoteMtime = [double]$parts[1]
+        $relPath = $parts[2]
+
+        $localFilePath = Join-Path $localSessionDir ($relPath -replace '/', '\')
+
+        $needsCopy = $true
+        if (Test-Path $localFilePath -PathType Leaf) {
+            $localFile = Get-Item $localFilePath
+            $localMtime = [double]([DateTimeOffset]$localFile.LastWriteTimeUtc).ToUnixTimeSeconds()
+
+            # Treat the file as unchanged if the size matches and the mtimes
+            # are within a few seconds of each other (some slack to account
+            # for clock/timestamp-precision differences between the Linux
+            # cluster and this Windows machine).
+            if (($localFile.Length -eq $remoteSize) -and ([Math]::Abs($remoteMtime - $localMtime) -lt 5)) {
+                $needsCopy = $false
+            }
+        }
+
+        if ($needsCopy) {
+            $localParentDir = Split-Path $localFilePath -Parent
+            if (-not (Test-Path $localParentDir)) {
+                New-Item -ItemType Directory -Path $localParentDir -Force | Out-Null
+            }
+
+            Write-Host "Copying $relPath ..."
+            $remoteFileSpec = $sshUser + ":" + $remoteDirLinux + "/" + $relPath
+
+            # Windows' bundled scp.exe has a bug where "-p" (preserve mtime)
+            # fails to apply the timestamp locally after a download ("local
+            # chmod ... No such file or directory"), even though the file
+            # itself transfers fine. So we don't pass -p here - instead we
+            # set the local mtime ourselves from $remoteMtime right after,
+            # which is what the size+mtime check above actually depends on
+            # to correctly skip this file as unchanged on the next run.
+            scp $remoteFileSpec $localFilePath | Out-Null
+
+            if (Test-Path $localFilePath -PathType Leaf) {
+                (Get-Item $localFilePath).LastWriteTimeUtc = [DateTimeOffset]::FromUnixTimeSeconds([long]$remoteMtime).UtcDateTime
+            }
+
+            $copiedCount++
+        } else {
+            $skippedCount++
+        }
+    }
+
+    Write-Host "Sync complete for session '$session': $copiedCount file(s) copied, $skippedCount already up to date." -ForegroundColor Green
+    Write-Host "........................................................."
 }
