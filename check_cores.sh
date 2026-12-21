@@ -15,3 +15,4 @@ ENV_PATH=$(python -c "import config; print(config.ENV_PATH)")
 source activate "$ENV_PATH"
 
 $CONDA_PREFIX/bin/python check_cores.py
+KMP_AFFINITY=disabled $CONDA_PREFIX/bin/python check_cores.py
