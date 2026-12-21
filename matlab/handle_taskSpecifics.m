@@ -24,6 +24,7 @@ function [tbl,taskNickname] = handle_taskSpecifics(in_tbl)
 % and the taskNickname output.
 task_nicknames = { ...
     'rfmp', {'rfMapping_dots'}; ...
+    'rfmv', {'rfMapping_movie'}; ...
     'mdir', {'dirmem_withhelp', 'dirmem_withhelp_varDelays'}; ...
     'purs', {'pursuit_task'}; ...
     'fstm', {'fixAndStim'}; ...
@@ -97,6 +98,42 @@ case 'rfmp'
     tbl.STIM_ON(tbl.result~='CORRECT') = cellfun(@(q) q(1:end-1), tbl.STIM_ON(tbl.result~='CORRECT'), 'uni', 0);
     tbl.STIM_OFF(tbl.result~='CORRECT') = cellfun(@(q) q(1:end-1), tbl.STIM_OFF(tbl.result~='CORRECT'), 'uni', 0);
     tbl.conditions = cellfun(@(q,v) q(1:numel(v)), tbl.conditions, tbl.STIM_ON, 'uni', 0);
+
+    tbl.saccades = cell(height(tbl), 1);
+    validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
+    tbl.saccades(validRows) = cellfun(@(v,f) ...
+        num2cell(detect_saccades(v(:, f(1):end)) + f(1), 2), ...
+        tbl.eyeVel(validRows), tbl.FIXATE(validRows), 'uni', 0);
+
+%---------------------------------------- rfMapping_movie ----------------------------------------%
+case 'rfmv'
+    % One movie per trial, marked by STIM1_ON/STIM1_OFF. Every RF flash in
+    % it is recovered by nevutils/rfMovieFlashesFromDat (flash order from
+    % the movie's parameters, frame times from the photodiode).
+    %   rfFlashes  : per-trial table, one row per flash that started
+    %                (onset/offset in ms from trial start, unrounded)
+    %   conditions : {[xDeg yDeg]} per complete flash, as in rfmp
+    %   STIM_ON / STIM_OFF : complete flashes' onset/offset (not rounded), 1-based ms
+    %                index like the other event columns
+    %   rfTiming   : 'diode' (start and end from the photodiode),
+    %                'diode-start' or 'nominal' (frame-rate) per trial
+    [F, info] = rfMovieFlashesFromDat(tbl);
+    n = height(tbl);
+    tbl.rfFlashes = cell(n,1); tbl.conditions = cell(n,1);
+    tbl.STIM_ON = cell(n,1); tbl.STIM_OFF = cell(n,1);
+    for r = 1:n * (height(F) > 0)
+        Fr = F(F.trial == r, :);
+        tbl.rfFlashes{r} = Fr;
+        c = Fr(Fr.complete, :);
+        tbl.conditions{r} = num2cell([c.xDeg c.yDeg], 2);
+        tbl.STIM_ON{r} = c.onset + 1;
+        tbl.STIM_OFF{r} = c.offset + 1;
+    end
+    tbl.rfTiming = categorical(string({info.timing}'));
+    if ismember('STIM1_OFF', tbl.Properties.VariableNames)
+        tbl = movevars(tbl, {'STIM_ON','STIM_OFF'}, 'After', 'STIM1_OFF');
+    end
+    tbl = movevars(tbl, 'conditions', 'Before', 'result');
 
     tbl.saccades = cell(height(tbl), 1);
     validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
