@@ -64,6 +64,15 @@ function post_rec {
         return
     }
 
+    # Check the uploaded folder against its metadata.json on the cluster
+    # (missing .nev/.ns5, Neuropixel or CatGT folders, probe maps ...) so a
+    # problem shows up now instead of hours into a cluster job.
+    if (-not (check_cluster_session -fullSessionName $fullSessionName)) {
+        Write-Host "Aborting pipeline: fix the problems above, then re-run post_rec for '$session' (files already on the cluster are not copied again)." -ForegroundColor Red
+        Write-Host "========================================================="
+        return
+    }
+
     # Run the cluster processing pipeline (preprocessing, spike sorting, postprocessing, matlab table).
     submit_serial_jobs -session $fullSessionName -protocol $protocol
 
@@ -314,7 +323,19 @@ $script:MetadataProbeTypes = @("neuropixel", "plexon", "fhc")
 $script:MetadataHardware = @{
     neuropixel = @("imec0", "imec1", "imec2", "imec3")
     plexon     = @("elecA", "elecB", "elecC", "elecD")
-    fhc        = @("elecA", "elecB", "elecC", "elecD")
+    fhc        = @()   # fhc needs port + channel (e.g. elecA_12); past values are suggested
+}
+# What a valid hardware_config looks like for each type. fhc includes the
+# Ripple channel, because PROCESS_RECORDING.m splits "elecA_12" into port + channel.
+$script:MetadataHardwarePattern = @{
+    neuropixel = '^imec\d+$'
+    plexon     = '^elec[A-D]$'
+    fhc        = '^elec[A-D]_\d+$'
+}
+$script:MetadataHardwareHint = @{
+    neuropixel = "imec0, imec1 ... (SpikeGLX probe number)"
+    plexon     = "the Ripple front-end port, elecA to elecD"
+    fhc        = "Ripple port + channel, e.g. elecA_12"
 }
 $script:MetadataDefaultConfigs = @{
     neuropixel = @("nhp_long_1.0")
@@ -330,13 +351,15 @@ function metadata_is_safe([string]$s) { return ($s -match $script:MetadataSafePa
 
 $script:MetadataKnownKeys = @("sess_name", "monkey", "experimenter",
     "probe_label", "probe_type", "probe_config", "hardware_config",
-    "probe_depth_mm", "probe_gridHole", "HEeye_VEeye_diode_pupil")
+    "probe_depth_mm", "probe_gridHole", "HEeye_VEeye_diode_pupil", "notes")
 
 # ---- small text helpers ----------------------------------------------------
 
 function metadata_json_string([string]$s) {
-    # Quote text for JSON (backslashes and double quotes escaped).
-    return '"' + (($s -replace '\\', '\\') -replace '"', '\"') + '"'
+    # Quote text for JSON: escape backslashes, double quotes, newlines and tabs.
+    $s = ($s -replace '\\', '\\') -replace '"', '\"'
+    $s = $s.Replace("`r`n", '\n').Replace("`n", '\n').Replace("`r", '\n').Replace("`t", '\t')
+    return '"' + $s + '"'
 }
 
 function metadata_number([double]$d) {
@@ -380,6 +403,7 @@ function metadata_new_model([string]$session) {
         sess_name    = $session
         monkey       = ""
         experimenter = ""
+        notes        = ""
         channels     = @("10241", "10242", "10243", "10244")
         probes       = New-Object System.Collections.ArrayList
         extra        = [ordered]@{}
@@ -392,6 +416,7 @@ function metadata_read_json([string]$path) {
     $md = metadata_new_model ([string]$m.sess_name)
     $md.monkey = [string]$m.monkey
     $md.experimenter = [string]$m.experimenter
+    if ($m.notes) { $md.notes = [string]$m.notes }
     if ($m.HEeye_VEeye_diode_pupil) { $md.channels = @($m.HEeye_VEeye_diode_pupil | ForEach-Object { [string]$_ }) }
 
     $types = @($m.probe_type)
@@ -422,6 +447,7 @@ function metadata_history([string]$searchRoot) {
     $h = @{
         monkey = @{}; experimenter = @{}; label = @{}; hole = @{}
         config = @{ neuropixel = @{}; plexon = @{}; fhc = @{} }
+        hw = @{ neuropixel = @{}; plexon = @{}; fhc = @{} }
     }
     foreach ($t in $script:MetadataProbeTypes) {
         foreach ($c in $script:MetadataDefaultConfigs[$t]) { $h.config[$t][$c] = 1 }
@@ -442,6 +468,7 @@ function metadata_history([string]$searchRoot) {
                 if (metadata_is_safe $p.label) { $h.label[$p.label] = 1 }
                 if ($p.hole.Count -gt 0 -and @($p.hole | Where-Object { -not (metadata_is_safe $_) }).Count -eq 0) { $h.hole[($p.hole -join ", ")] = 1 }
                 if ((metadata_is_safe $p.config) -and $h.config.ContainsKey($p.type)) { $h.config[$p.type][$p.config] = 1 }
+                if ($h.hw.ContainsKey($p.type) -and $p.hardware -match $script:MetadataHardwarePattern[$p.type]) { $h.hw[$p.type][$p.hardware] = 1 }
             }
         }
     }
@@ -472,8 +499,8 @@ function metadata_problems($md) {
         foreach ($h in @($p.hole)) { if (-not (metadata_is_safe $h)) { $problems.Add("${name}: grid hole '$h' has a forbidden character.") } }
         if ($script:MetadataProbeTypes -notcontains $p.type) { $problems.Add("${name}: pick a probe type."); continue }
         if (-not $p.config) { $problems.Add("${name}: probe config is empty.") }
-        if ($script:MetadataHardware[$p.type] -notcontains $p.hardware) {
-            $problems.Add("${name}: hardware should be one of $($script:MetadataHardware[$p.type] -join ', ') for a $($p.type) probe.")
+        if ($p.hardware -notmatch $script:MetadataHardwarePattern[$p.type]) {
+            $problems.Add("${name}: hardware '$($p.hardware)' doesn't fit a $($p.type) probe. Use $($script:MetadataHardwareHint[$p.type]).")
         } elseif ($seenHw.ContainsKey($p.hardware)) {
             $problems.Add("${name}: hardware $($p.hardware) is also used by probe $($seenHw[$p.hardware]).")
         } else { $seenHw[$p.hardware] = $i }
@@ -513,6 +540,7 @@ function metadata_to_json($md) {
     )
     $lines3 = @("  `"HEeye_VEeye_diode_pupil`": $(metadata_list @($md.channels | ForEach-Object { metadata_json_string $_ }))")
     $blocks = @(($lines1 -join ",`n"), ($lines2 -join ",`n"), ($lines3 -join ",`n"))
+    if (([string]$md.notes).Trim()) { $blocks += "  `"notes`": $(metadata_json_string ([string]$md.notes).Trim())" }
     if ($md.extra.Count -gt 0) {
         $blocks += (@($md.extra.Keys | ForEach-Object { "  $(metadata_json_string $_): $($md.extra[$_])" }) -join ",`n")
     }
@@ -573,7 +601,7 @@ function show_metadata_form {
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
     $form.MaximizeBox = $false
-    $form.ClientSize = New-Object System.Drawing.Size(940, (330 + 32 * $maxProbes))
+    $form.ClientSize = New-Object System.Drawing.Size(940, (420 + 32 * $maxProbes))
     $form.TopMost = $true
 
     function add_label([string]$text, [int]$x, [int]$y, [int]$w = 120, [bool]$hint = $false) {
@@ -652,7 +680,7 @@ function show_metadata_form {
         $row.label = add_combo $cols.label $y 110 $hist.label.Keys $(if ($p) { $p.label } else { "" })
         $row.type = add_combo $cols.type $y 105 $script:MetadataProbeTypes $(if ($p) { $p.type } else { "" }) $false
         $row.config = add_combo $cols.config $y 275 @() $(if ($p) { $p.config } else { "" })
-        $row.hw = add_combo $cols.hw $y 80 @() "" $false
+        $row.hw = add_combo $cols.hw $y 80 @() ""
         $depthText = if ($p) { (@($p.depth | ForEach-Object { metadata_number $_ }) -join ", ") } else { "0.0" }
         $row.depth = add_text $cols.depth $y 110 $depthText
         $row.hole = add_combo $cols.hole $y 110 $hist.hole.Keys $(if ($p) { $p.hole -join ", " } else { "" })
@@ -663,7 +691,7 @@ function show_metadata_form {
     }
     $tips.SetToolTip($rows[0].label, "Hemisphere + brain area, e.g. lFEF, rSC.")
     $tips.SetToolTip($rows[0].config, "neuropixel: e.g. nhp_long_1.0. plexon: the probe map file name. fhc: e.g. 125um.")
-    $tips.SetToolTip($rows[0].hw, "neuropixel: imec0, imec1 ... (SpikeGLX). plexon/fhc: the Ripple front-end port, elecA to elecD.")
+    $tips.SetToolTip($rows[0].hw, "neuropixel: imec0, imec1 ... (SpikeGLX). plexon: Ripple port elecA to elecD. fhc: port + channel, e.g. elecA_12.")
     $tips.SetToolTip($rows[0].depth, "Depth in mm. fhc: one depth per unit/file, separated by commas.")
     $tips.SetToolTip($rows[0].hole, "Recording grid hole, e.g. a1, m1.")
 
@@ -671,14 +699,15 @@ function show_metadata_form {
         # Fill Probe config and Hardware lists for the row's probe type.
         $t = [string]$row.type.SelectedItem
         $keepCfg = $row.config.Text
-        $keepHw = if ($row.hw.SelectedItem) { [string]$row.hw.SelectedItem } else { $row.wantHw }
+        $keepHw = if ($row.hw.Text) { $row.hw.Text } else { $row.wantHw }
         $row.config.Items.Clear(); $row.hw.Items.Clear()
         if ($t -and $hist.config.ContainsKey($t)) {
             foreach ($c in @($hist.config[$t].Keys | Sort-Object)) { [void]$row.config.Items.Add($c) }
-            foreach ($h in $script:MetadataHardware[$t]) { [void]$row.hw.Items.Add($h) }
+            $hwChoices = @($script:MetadataHardware[$t]) + @($hist.hw[$t].Keys | Sort-Object) | Select-Object -Unique
+            foreach ($h in $hwChoices) { [void]$row.hw.Items.Add($h) }
         }
         $row.config.Text = $keepCfg
-        if ($keepHw -and $row.hw.Items.Contains($keepHw)) { $row.hw.SelectedItem = $keepHw }
+        $row.hw.Text = $keepHw
     }
     function refresh_visible {
         for ($i = 0; $i -lt $maxProbes; $i++) {
@@ -706,13 +735,25 @@ function show_metadata_form {
         "Label: hemisphere + brain area, e.g. lFEF, rFEF, rSC.",
         "Type: neuropixel (recorded with SpikeGLX), or plexon / fhc (recorded through the Ripple).",
         "Probe config: neuropixel: e.g. nhp_long_1.0.  plexon: the probe map file name (in /ix1/pmayo/probes).  fhc: electrode spec, e.g. 125um.",
-        "Hardware: neuropixel: imec0, imec1 ... (SpikeGLX probe number).  plexon / fhc: the Ripple front-end port, elecA to elecD.",
+        "Hardware: neuropixel: imec0, imec1 ... (SpikeGLX probe number).  plexon: the Ripple front-end port, elecA to elecD.  fhc: port + channel, e.g. elecA_12.",
         "Depth (mm): how deep the probe went.  fhc: one depth per unit/file, separated by commas, e.g. 0.5, 1.2, 2.0.",
         "Grid hole: the recording grid hole, e.g. a1, m1.",
         "Allowed characters in every name: $($script:MetadataSafeText)."
     ) -join "`r`n")
     $form.Controls.Add($help)
     $yb = $yb + 156
+
+    [void](add_label "Notes (optional)" 15 $yb 200)
+    [void](add_label "Anything worth knowing later, e.g. lost eye tracking in mdir2, probe moved at 40 min. Any characters are fine here." 140 $yb 790 $true)
+    $tbNotes = New-Object System.Windows.Forms.TextBox
+    $tbNotes.Location = New-Object System.Drawing.Point(15, ($yb + 22))
+    $tbNotes.Size = New-Object System.Drawing.Size(910, 60)
+    $tbNotes.Multiline = $true
+    $tbNotes.ScrollBars = "Vertical"
+    $tbNotes.AcceptsReturn = $true
+    $tbNotes.Text = ([string]$md.notes) -replace "(?<!`r)`n", "`r`n"
+    $form.Controls.Add($tbNotes)
+    $yb = $yb + 92
     [void](add_label "Saving checks the entries and writes metadata.json into:" 15 $yb 800 $true)
     [void](add_label $targetFolder 15 ($yb + 20) 800 $true)
     if ($notice) { $n = add_label $notice 15 ($yb + 40) 800 $true; $n.ForeColor = [System.Drawing.Color]::DarkOrange }
@@ -733,6 +774,7 @@ function show_metadata_form {
         $new = metadata_new_model $tbSess.Text.Trim()
         $new.monkey = $cbMonkey.Text.Trim()
         $new.experimenter = $cbExp.Text.Trim()
+        $new.notes = $tbNotes.Text.Trim()
         $new.channels = @($tbChan | ForEach-Object { $_.Text.Trim() })
         $new.extra = $md.extra
         for ($i = 0; $i -lt $nud.Value; $i++) {
@@ -741,7 +783,7 @@ function show_metadata_form {
                 label         = $r.label.Text.Trim()
                 type          = [string]$r.type.SelectedItem
                 config        = $r.config.Text.Trim()
-                hardware      = [string]$r.hw.SelectedItem
+                hardware      = $r.hw.Text.Trim()
                 depth         = (metadata_parse_numbers $r.depth.Text)
                 depth_is_list = $r.depth_is_list
                 hole          = (metadata_parse_words $r.hole.Text)
@@ -791,6 +833,40 @@ function set_cluster_permissions {
     ssh $sshUser "chmod -R g+rwx '$remoteDirLinux' 2>/dev/null"
 
     Write-Host "Permissions updated for $remoteDirLinux (files owned by other users may be skipped)." -ForegroundColor Green
+}
+
+# Runs `python3 pipeline/metadata.py check` on the cluster for this session's
+# folder: it checks metadata.json and that the folder holds the files the
+# metadata says it should. Returns $false only if real problems were found;
+# if the check itself can't run (e.g. no python3), it warns and returns $true
+# so the pipeline isn't blocked by the check.
+function check_cluster_session {
+    param(
+        [string]$fullSessionName
+    )
+
+    $remoteDataLinux = ($ClusterDataPath -replace '^[^:]+:', '') -replace '\\', '/'
+    $remoteSessionLinux = $remoteDataLinux.TrimEnd('/') + "/" + $fullSessionName
+
+    Write-Host "Checking $fullSessionName on the cluster against its metadata.json..." -ForegroundColor Cyan
+    # Out-Host sends the check's printout to the screen instead of into this
+    # function's return value.
+    ssh $sshUser "cd '$ClusterNHPipePath' && python3 pipeline/metadata.py check '$remoteSessionLinux'" | Out-Host
+    $code = $LASTEXITCODE
+
+    if ($code -eq 0) {
+        Write-Host "Session folder check passed." -ForegroundColor Green
+        Write-Host "........................................................."
+        return $true
+    } elseif ($code -eq 1) {
+        Write-Host "Session folder check found problems (listed above)." -ForegroundColor Red
+        Write-Host "........................................................."
+        return $false
+    } else {
+        Write-Host "Warning: the session folder check could not run (exit code $code). Continuing without it." -ForegroundColor Yellow
+        Write-Host "........................................................."
+        return $true
+    }
 }
 
 function data_to_cluster {

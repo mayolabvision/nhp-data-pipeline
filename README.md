@@ -72,11 +72,31 @@ Every session folder needs a `metadata.json` saying who recorded it, which monke
 
 **On the rig:** `post_rec` opens a metadata form with dropdowns filled from past sessions on the server (monkeys, experimenters, probe labels, configs, grid holes) and help text for every field. Clicking **Save** checks the entries and writes `metadata.json` into the session folder. Re-running `post_rec` on a session reopens the form with what was saved. The form lives in the PowerShell profile (`examples/profiles/data_windows_profile.txt`, functions `show_metadata_form` and `metadata_*`).
 
-**Checking a file:** the pipeline loads metadata through `pipeline/metadata.py`, which prints a warning for anything that looks wrong (it never stops a run). To check one session by hand:
+The form also has an optional **Notes** box (saved as `"notes"` in `metadata.json`) for anything worth knowing later, like "lost eye tracking in mdir2". The pipeline doesn't use it, but it travels with the data into the MATLAB struct (`S.metadata.notes`).
+
+**Checking a session:** the pipeline loads metadata through `pipeline/metadata.py`, which prints a warning for anything that looks wrong (it never stops a run). `check` also looks at the folder itself: every `.ns5` has its `.nev` and isn't empty, each Neuropixel probe has its `<folder>_imecN/` with `.ap.bin`/`.ap.meta`, the `catgt_<folder>/` sync-pulse files are there, Plexon probe maps exist in `/ix1/pmayo/probes`, and `sess_name` matches the folder name. `post_rec` runs this on the cluster right after the upload and stops before submitting jobs if it finds a problem. To run it by hand:
 
 ```bash
-python pipeline/metadata.py check <session_folder>
+python3 pipeline/metadata.py check <session_folder>                   # metadata.json + folder contents
+python3 pipeline/metadata.py check --metadata-only <session_folder>   # metadata.json only
 ```
+
+### Adding a new probe
+
+**A new model of a probe type we already use** (a new Plexon probe, a different Neuropixel config, a new FHC electrode): no code changes.
+
+- Type the new name into the **Probe config** box in the metadata form. After one session is saved with it, it appears in the dropdown for everyone (the dropdowns are built from past sessions' `metadata.json` on the server).
+- For a new Plexon probe, also put its probe map (`<config name>.json` and `<config name>.mat`) in `/ix1/pmayo/probes`. The Ripple steps load the map by that name (`pipeline/ripple_probe_maker.py`, `matlab/rawRipple_to_binaryFile.m`). `notebooks/ProbeMaker.ipynb` can help build one.
+
+**A brand new probe type** (not `neuropixel`, `plexon` or `fhc`):
+
+1. **Metadata form** (`examples/profiles/data_windows_profile.txt`, top of the metadata form section): add the type to `$script:MetadataProbeTypes`, its hardware names to `$script:MetadataHardware` and their pattern to `$script:MetadataHardwarePattern` / `$script:MetadataHardwareHint`, and at least one config to `$script:MetadataDefaultConfigs`. Then re-copy the profile on the rig (`Copy-Item ... $PROFILE -Force` and `. $PROFILE`).
+2. **Checker** (`pipeline/metadata.py`): add the type to `KNOWN_PROBE_TYPES`. If its hardware names don't follow the `imec0`, `elecA` or `elecA_12` patterns, add a rule next to the existing ones in `validate`.
+3. **Python processing** (`pipeline/`): write a new `RecordingProfile` subclass (copy `fhc.py` or `plexon.py` as a starting point) and register it in `RECORDING_PROFILE_MAP` in `pipeline/__init__.py`, keyed by the new `probe_type`.
+4. **MATLAB** (`matlab/PROCESS_RECORDING.m`): add a branch for the new type next to the existing `neuropixel` / `plexon` / `fhc` ones.
+5. Test on one session, then run `python pipeline/metadata.py check <session_folder>` on it.
+
+Steps 1 and 2 are quick. Steps 3 and 4 are where the real work for new hardware goes.
 
 ---
 

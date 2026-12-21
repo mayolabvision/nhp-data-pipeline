@@ -18,7 +18,8 @@ so older sessions keep working.
 
 Command line (no pipeline imports needed, so this also runs on a laptop):
 
-    python pipeline/metadata.py check <session_folder>   # list any problems
+    python pipeline/metadata.py check <session_folder>   # check metadata.json AND the folder's files
+    python pipeline/metadata.py check --metadata-only <session_folder>
 """
 
 import json
@@ -114,8 +115,11 @@ def validate(metadata):
         if isinstance(hw, str):
             if ptype == "neuropixel" and not re.fullmatch(r"imec\d+", hw):
                 problems.append(f"{name}: neuropixel probes use hardware_config imec0, imec1, ...; got {hw!r}.")
-            if ptype in ("plexon", "fhc") and not re.fullmatch(r"elec[A-D]", hw):
-                problems.append(f"{name}: {ptype} probes use hardware_config elecA to elecD; got {hw!r}.")
+            if ptype == "plexon" and not re.fullmatch(r"elec[A-D]", hw):
+                problems.append(f"{name}: plexon probes use hardware_config elecA to elecD; got {hw!r}.")
+            if ptype == "fhc" and not re.fullmatch(r"elec[A-D]_\d+", hw):
+                problems.append(f"{name}: fhc probes use hardware_config port + channel, e.g. elecA_12 "
+                                f"(PROCESS_RECORDING.m needs the channel); got {hw!r}.")
             if hw in hardware_seen:
                 problems.append(f"{name}: hardware_config {hw!r} is also used by probe {hardware_seen[hw]}.")
             hardware_seen[hw] = i
@@ -136,7 +140,101 @@ def validate(metadata):
     if not (isinstance(ch, list) and len(ch) == 4 and all(isinstance(c, str) for c in ch)):
         problems.append(f"`{CHANNEL_KEY}` should be 4 channel IDs in quotes, like [\"10241\", \"10242\", \"10243\", \"10244\"]; got {ch!r}.")
 
+    notes = metadata.get("notes")
+    if notes is not None and not isinstance(notes, str):
+        problems.append(f"`notes` should be text; got {notes!r}.")
+
     return problems
+
+
+def _probes_path():
+    """PROBES_PATH from config.py (the cluster's probe-map folder), or None."""
+    try:
+        root = str(Path(__file__).resolve().parents[1])
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from config import PROBES_PATH
+        return Path(PROBES_PATH)
+    except Exception:
+        return None
+
+
+def check_folder(session_dir, metadata):
+    """Check that the session folder holds the files the metadata says it should.
+
+    Returns (problems, warnings): problems will make a pipeline step fail;
+    warnings are worth a look but may be fine.
+    """
+    folder = Path(session_dir)
+    problems, notes = [], []
+
+    # Folder name vs sess_name (Neuropixel folders end in _g0)
+    sess = metadata.get("sess_name")
+    if isinstance(sess, str) and folder.name not in (sess, sess + "_g0"):
+        notes.append(f"Folder is named {folder.name!r} but sess_name is {sess!r}; "
+                     f"expected the folder to be {sess!r} or {sess + '_g0'!r}.")
+
+    # Ripple files: every session has behavior recorded on the Ripple
+    ns5 = sorted(folder.glob("*.ns5"))
+    if not ns5:
+        problems.append("No .ns5 files in the folder (Ripple data is needed for every session).")
+    for f in ns5:
+        if not f.with_suffix(".nev").exists():
+            problems.append(f"{f.name} has no matching {f.stem}.nev.")
+        if f.stat().st_size == 0:
+            problems.append(f"{f.name} is empty (0 bytes); the copy may have failed.")
+    for f in sorted(folder.glob("*.nev")):
+        if not f.with_suffix(".ns5").exists():
+            notes.append(f"{f.name} has no matching {f.stem}.ns5, so it will be skipped.")
+    if ns5 and not list(folder.glob("*.xfg")):
+        notes.append("No .xfg file (Ripple settings) in the folder.")
+
+    types = metadata.get("probe_type") or []
+    hws = metadata.get("hardware_config") or []
+    cfgs = metadata.get("probe_config") or []
+    probes_path = _probes_path()
+    for i, ptype in enumerate(types):
+        if not isinstance(ptype, str):
+            continue
+        ptype = ptype.lower()
+        hw = hws[i] if i < len(hws) else None
+        cfg = cfgs[i] if i < len(cfgs) else None
+        name = f"probe {i} ({hw})"
+
+        if ptype == "neuropixel" and isinstance(hw, str):
+            # pipeline/neuropixel.py reads <folder>/<folder>_<imecN>/
+            sub = folder / f"{folder.name}_{hw}"
+            if not sub.is_dir():
+                problems.append(f"{name}: Neuropixel folder {sub.name}/ is missing.")
+            else:
+                if not list(sub.glob(f"*.{hw}.ap.bin")):
+                    problems.append(f"{name}: no *.{hw}.ap.bin file in {sub.name}/.")
+                if not list(sub.glob(f"*.{hw}.ap.meta")):
+                    problems.append(f"{name}: no *.{hw}.ap.meta file in {sub.name}/.")
+                # matlab/PROCESS_RECORDING.m reads <folder>_t0.<imecN>.lf.meta
+                lf = sub / f"{folder.name}_t0.{hw}.lf.meta"
+                if not lf.exists():
+                    notes.append(f"{name}: {lf.name} not found in {sub.name}/ (the MATLAB step reads it).")
+
+        if ptype == "plexon" and isinstance(cfg, str) and probes_path is not None and probes_path.is_dir():
+            # The Ripple steps load the probe map by its config name
+            for ext in (".json", ".mat"):
+                if not (probes_path / f"{cfg}{ext}").exists():
+                    problems.append(f"{name}: probe map {cfg}{ext} is not in {probes_path}.")
+
+    # Neuropixel sessions need the CatGT sync-pulse files that line the
+    # Neuropixel data up with the Ripple (read by matlab/PROCESS_RECORDING.m)
+    if any(isinstance(t_, str) and t_.lower() == "neuropixel" for t_ in types):
+        catgt = folder / f"catgt_{folder.name}"
+        if not catgt.is_dir():
+            problems.append(f"CatGT folder {catgt.name}/ is missing (it holds the sync pulses for matching Neuropixel to Ripple).")
+        else:
+            for suffix in ("bfv_8_0_9.txt", "bft_8_0_9.txt"):
+                f = catgt / f"{folder.name}_tcat.nidq.{suffix}"
+                if not f.exists():
+                    problems.append(f"{catgt.name}/{f.name} is missing (sync pulses for the MATLAB step).")
+
+    return problems, notes
 
 
 def main(argv=None):
@@ -144,19 +242,43 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Check a session's metadata.json.")
     ap.add_argument("command", choices=["check"])
     ap.add_argument("session_folder")
+
+    ap.add_argument("--metadata-only", action="store_true",
+                    help="check only metadata.json, not the other files in the folder")
     args = ap.parse_args(argv)
 
     folder = Path(args.session_folder)
-    metadata = load_session_metadata(folder, quiet=True)
+    if not (folder / JSON_NAME).exists():
+        print(f"Found 1 problem(s) in {folder}:\n  - No {JSON_NAME} in the folder.")
+        return 1
+    try:
+        metadata = load_session_metadata(folder, quiet=True)
+    except ValueError as e:
+        print(f"Found 1 problem(s) in {folder}:\n  - {e}")
+        return 1
     problems = validate(metadata)
+    folder_notes = []
+    if not args.metadata_only:
+        folder_problems, folder_notes = check_folder(folder, metadata)
+        problems += folder_problems
+
+    for n in folder_notes:
+        print("  note:", n)
     if problems:
-        print(f"Found {len(problems)} problem(s) in {folder / JSON_NAME}:")
+        print(f"Found {len(problems)} problem(s) in {folder}:")
         for p in problems:
             print("  -", p)
         return 1
-    print(f"{folder / JSON_NAME}: looks good ({len(metadata.get('probe_type') or [])} probe(s)).")
+    print(f"{folder}: looks good ({len(metadata.get('probe_type') or [])} probe(s)).")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Exit codes: 0 = looks good, 1 = problems found, 2 = the check itself failed.
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as e:
+        print(f"The metadata check could not run: {e!r}")
+        sys.exit(2)
