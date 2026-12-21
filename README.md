@@ -21,30 +21,30 @@ Behavioral data (eye position, task events, reward signals, etc.) is also record
 
 Each stage is submitted as a separate SLURM job, allowing flexible resource allocation (CPUs for preprocessing, GPUs for sorting, etc.).
 
-### 1. Preprocessing — `submit_preprocess.sh`
+### 1. Preprocessing — `slurm/submit_preprocess.sh`
 Loads raw data for a given session and probe, converts Ripple files to binary if needed, and applies a preprocessing chain via [SpikeInterface](https://spikeinterface.readthedocs.io/en/latest/). Steps include bandpass filtering, common-median referencing, and motion correction. Outputs are saved under a hash derived from the preprocessing parameters.
 
 > Runs on: **SMP cluster, high-mem partition** (16 CPUs)
 
-### 2. Shake Trimming — `submit_trimming.sh`
+### 2. Shake Trimming — `slurm/submit_trimming.sh`
 Estimates probe drift across the recording and flags or removes epochs where motion exceeds a stability threshold. This is an optional step controlled by the protocol file.
 
 > Runs on: **SMP cluster**
 
-### 3. Spike Sorting — `submit_sorting.sh`
+### 3. Spike Sorting — `slurm/submit_sorting.sh`
 Runs **Kilosort 4** (via SpikeInterface) on the preprocessed recording. GPU-accelerated. Supports per-probe parallelism via SLURM array jobs.
 
 > Runs on: **GPU cluster, A100 partition** (2 GPUs, 12 CPUs)
 
-### 4. Postprocessing — `submit_postprocess.sh`
+### 4. Postprocessing — `slurm/submit_postprocess.sh`
 Builds a SpikeInterface `SortingAnalyzer` from the sorting output. Computes waveforms, templates, principal components, correlograms, and unit quality metrics. Saves a protocol-to-hash mapping for downstream tracking.
 
 > Runs on: **SMP cluster** (8 CPUs)
 
-### 5. Visualization — `submit_widgets.sh` / `submit_plots.sh`
+### 5. Visualization — `slurm/submit_widgets.sh` / `slurm/submit_plots.sh`
 Generates summary figures and SpikeInterface widgets for quality review, including probe motion traces, noise levels, preprocessing steps, and per-unit plots.
 
-### 6. MATLAB Table Compilation — `submit_matlabTbl.sh`
+### 6. MATLAB Table Compilation — `slurm/submit_matlabTbl.sh`
 Final stage. Runs `PROCESS_RECORDING.m` to parse sorting output and behavior data into a unified `.mat` table per session. Handles spike time binning, event alignment, LFP extraction, sync pulse matching (Ripple ↔ Neuropixel), and task-specific formatting.
 
 > Runs on: **SMP cluster, high-mem partition** (32 CPUs, MATLAB R2023a)
@@ -132,13 +132,15 @@ nhp-data-pipeline/
 │   ├── extract_lfpData.m     # LFP extraction
 │   ├── match_syncPulses_RipToNP.m  # Ripple ↔ Neuropixel sync
 │   └── ...                   # Additional helper scripts
-├── submit_preprocess.sh      # SLURM: preprocessing
-├── submit_trimming.sh        # SLURM: shake trimming
-├── submit_sorting.sh         # SLURM: spike sorting (GPU)
-├── submit_postprocess.sh     # SLURM: postprocessing + metrics
-├── submit_widgets.sh         # SLURM: SpikeInterface widgets
-├── submit_plots.sh           # SLURM: summary figures
-├── submit_matlabTbl.sh       # SLURM: MATLAB table compilation
+├── submit_pipeline.sh        # Submits a stage, one job per probe
+├── slurm/                    # SLURM script for each stage
+│   ├── submit_preprocess.sh  # SLURM: preprocessing
+│   ├── submit_trimming.sh    # SLURM: shake trimming
+│   ├── submit_sorting.sh     # SLURM: spike sorting (GPU)
+│   ├── submit_postprocess.sh # SLURM: postprocessing + metrics
+│   ├── submit_widgets.sh     # SLURM: SpikeInterface widgets
+│   ├── submit_plots.sh       # SLURM: summary figures
+│   └── submit_matlabTbl.sh   # SLURM: MATLAB table compilation
 ├── examples/
 │   ├── protocols/            # Example protocol JSON files
 │   ├── metadata/             # Example session metadata files
@@ -153,21 +155,23 @@ nhp-data-pipeline/
 
 All jobs run on the **University of Pittsburgh H2P CRC cluster**. Data lives at `/ix1/pmayo/lab_NHPdata/`. The conda environment is at `/ix1/pmayo/envs/NHPipe`.
 
-To submit a full pipeline run for a session:
+To submit a full pipeline run for a session, run these from the repository folder, waiting for each stage to finish before starting the next. `submit_pipeline.sh` reads `metadata.json` and starts one job per probe:
 
 ```bash
-# 1. Preprocess (per probe, array job)
-sbatch submit_preprocess.sh <SESSION> <PROTOCOL>
+# 1. Preprocess
+bash submit_pipeline.sh preprocess <SESSION> <PROTOCOL>
 
-# 2. Spike sort (GPU, per probe)
-sbatch submit_sorting.sh <SESSION> <PROTOCOL>
+# 2. Spike sort (GPU)
+bash submit_pipeline.sh sorting <SESSION> <PROTOCOL>
 
 # 3. Postprocess + quality metrics
-sbatch submit_postprocess.sh <SESSION> <PROTOCOL>
+bash submit_pipeline.sh postprocess <SESSION> <PROTOCOL>
 
-# 4. Compile MATLAB table
-sbatch submit_matlabTbl.sh <SESSION> <PROTOCOL>
+# 4. Compile MATLAB table (one job for all probes)
+sbatch slurm/submit_matlabTbl.sh <SESSION> <PROTOCOL>
 ```
+
+The SLURM settings for each stage (cores, GPUs, time) are in its script in `slurm/`.
 
 ---
 

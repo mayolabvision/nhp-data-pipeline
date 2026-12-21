@@ -2,11 +2,13 @@
 # Submit one pipeline stage with one job per probe, however many probes the
 # session has. The number of probes is read from the session's metadata.json.
 #
-#   bash submit_probes.sh <STAGE> <SESSION> <PROTOCOL>
-#   bash submit_probes.sh preprocess kendra_scrappy_0136a_g0 np-ks4
+#   bash submit_pipeline.sh <STAGE> <SESSION> <PROTOCOL>
+#   bash submit_pipeline.sh preprocess kendra_scrappy_0136a_g0 np-ks4
 #
 # STAGE: preprocess, trimming, sorting, postprocess or widgets.
-# (matlabTbl handles all probes in one job, so submit that one with sbatch.)
+# The SLURM script for each stage is in slurm/.
+# (matlabTbl handles all probes in one job, so submit that one directly:
+#   sbatch slurm/submit_matlabTbl.sh <SESSION> <PROTOCOL>)
 
 STAGE="$1"
 SESSION="$2"
@@ -17,11 +19,11 @@ case "$STAGE" in
     *) echo "STAGE must be preprocess, trimming, sorting, postprocess or widgets (got '$STAGE')"; exit 1 ;;
 esac
 if [ -z "$SESSION" ] || [ -z "$PROTOCOL" ]; then
-    echo "Usage: bash submit_probes.sh <STAGE> <SESSION> <PROTOCOL>"
+    echo "Usage: bash submit_pipeline.sh <STAGE> <SESSION> <PROTOCOL>"
     exit 1
 fi
 
-# The submit scripts expect to be run from the repository folder
+# The scripts in slurm/ expect to be run from the repository folder
 cd "$(dirname "$0")" || exit 1
 
 # Count the probes: one entry per probe in "probe_type"
@@ -42,4 +44,4 @@ fi
 
 echo "$SESSION: $N_PROBES probe(s), submitting $STAGE"
 # --array given here overrides the #SBATCH --array line inside the script
-sbatch --array=0-$((N_PROBES - 1)) "submit_${STAGE}.sh" "$SESSION" "$PROTOCOL"
+sbatch --array=0-$((N_PROBES - 1)) "slurm/submit_${STAGE}.sh" "$SESSION" "$PROTOCOL"

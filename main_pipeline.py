@@ -6,6 +6,17 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 from pipeline import get_recording_profile, save_protocol_to_dict
 from config import PROTOCOLS_PATH
 
+def use_all_cores_in_workers():
+    """
+    Let parallel workers use every core SLURM gave this job.
+
+    An OpenMP library that loads with the pipeline (libiomp5) pins every forked
+    worker to the same single core, so 31 workers ran at the speed of 1. This undoes
+    the pinning in each new worker. (KMP_AFFINITY=disabled crashes the workers here.)
+    """
+    cores = os.sched_getaffinity(0)
+    os.register_at_fork(after_in_child=lambda: os.sched_setaffinity(0, cores))
+
 def run_preprocess(session, probe_id=0, protocol=None):
     profile_cls = get_recording_profile(session, probe_id)
     profile = profile_cls(session, probe_id, Path(PROTOCOLS_PATH) / protocol)
@@ -56,6 +67,8 @@ def run_sorting(session, probe_id=0, protocol=None):
     return profile
 
 def run_postprocess(session, probe_id=0, protocol=None):
+    use_all_cores_in_workers()
+
     profile_cls = get_recording_profile(session, probe_id)
     profile = profile_cls(session, probe_id, Path(PROTOCOLS_PATH) / protocol)
 
