@@ -66,6 +66,20 @@ The correct profile is selected automatically based on session metadata.
 
 ---
 
+## Session Metadata
+
+Every session folder needs a `metadata.json` saying who recorded it, which monkey, and what each probe was (label, type, config, hardware port, depth, grid hole). Examples are in `examples/metadata/`.
+
+**On the rig:** `post_rec` opens a metadata form with dropdowns filled from past sessions on the server (monkeys, experimenters, probe labels, configs, grid holes) and help text for every field. Clicking **Save** checks the entries and writes `metadata.json` into the session folder. Re-running `post_rec` on a session reopens the form with what was saved. The form lives in the PowerShell profile (`examples/profiles/data_windows_profile.txt`, functions `show_metadata_form` and `metadata_*`).
+
+**Checking a file:** the pipeline loads metadata through `pipeline/metadata.py`, which prints a warning for anything that looks wrong (it never stops a run). To check one session by hand:
+
+```bash
+python pipeline/metadata.py check <session_folder>
+```
+
+---
+
 ## Protocol Files
 
 Processing parameters are defined in `.json` protocol files stored at `/ix1/pmayo/protocols/`. A protocol specifies the preprocessing chain, motion correction settings, spike sorter parameters, and optional trimming thresholds. Example protocols live in `examples/protocols/`.
@@ -90,6 +104,7 @@ nhp-data-pipeline/
 │   ├── si_plots.py           # SpikeInterface visualization
 │   ├── ks_tools.py           # Kilosort output utilities
 │   ├── path_utils.py         # Hash-based path management
+│   ├── metadata.py           # Loads and checks metadata.json
 │   └── catgt_utils.py        # CatGT preprocessing utilities
 ├── matlab/
 │   ├── PROCESS_RECORDING.m   # Main MATLAB entry point
@@ -107,6 +122,7 @@ nhp-data-pipeline/
 ├── examples/
 │   ├── protocols/            # Example protocol JSON files
 │   ├── metadata/             # Example session metadata files
+│   ├── profiles/             # Windows rig PowerShell profile (post_rec, metadata form)
 │   └── probes/               # Example probe geometry files
 └── notebooks/                # Development and testing notebooks
 ```

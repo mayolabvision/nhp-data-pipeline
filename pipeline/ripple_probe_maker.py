@@ -9,6 +9,8 @@ from probeinterface.generator import generate_multi_columns_probe
 from probeinterface.io import write_probeinterface, read_probeinterface
 from probeinterface.plotting import plot_probegroup
 
+from .metadata import load_session_metadata
+
 def make_probe(
     probes_path,
     probe_name,
@@ -89,8 +91,7 @@ def combine_probes(session_path,
     """
     
     session_path = Path(session_path)
-    with open(session_path / "metadata.json", "r") as f:
-        metadata = json.load(f)
+    metadata = load_session_metadata(session_path, quiet=True)
     
     # Extract probes collected via Ripple system
     sess_name = metadata["sess_name"]
@@ -161,8 +162,7 @@ def get_probe(data_path,
     """
     
     data_path = Path(data_path)
-    with open(data_path.parent / "metadata.json", "r") as f:
-        metadata = json.load(f)
+    metadata = load_session_metadata(data_path.parent, quiet=True)
    
     print(metadata)
  

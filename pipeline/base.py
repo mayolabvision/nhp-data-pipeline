@@ -5,6 +5,7 @@ import json
 import hashlib
 
 from config import RAW_DATA_PATH
+from .metadata import load_session_metadata
 
 class RecordingProfile(ABC):
     def __init__(self, session: str, probe_id: int, protocol_path: str):
@@ -39,10 +40,8 @@ class RecordingProfile(ABC):
         self.crop_endSec = None
 
     def load_metadata(self):
-        """Load metadata.json for this session."""
-        metadata_path = Path(RAW_DATA_PATH) / self.session / "metadata.json"
-        with open(metadata_path, "r") as f:
-            self.metadata = json.load(f)
+        """Load metadata.json for this session (see pipeline/metadata.py)."""
+        self.metadata = load_session_metadata(Path(RAW_DATA_PATH) / self.session)
 
     def load_protocol(self):
         """Load protocol parameters."""

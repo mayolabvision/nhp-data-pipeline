@@ -6,6 +6,7 @@ from .fhc import FHCProfile
 from .neuropixel import NeuropixelProfile
 from .plexon import PlexonProfile
 from config import RAW_DATA_PATH, PROTOCOLS_PATH
+from .metadata import load_session_metadata
 
 # Mapping from probe_type to class
 RECORDING_PROFILE_MAP = {
@@ -17,12 +18,7 @@ RECORDING_PROFILE_MAP = {
 
 def get_recording_profile(session, probe_id):
     """Load metadata.json for this session."""
-    metadata_path = Path(RAW_DATA_PATH) / session / "metadata.json"
-    if not metadata_path.exists():
-        raise FileNotFoundError(f"Metadata file not found at {metadata_path}")
-
-    with open(metadata_path, "r") as f:
-        metadata = json.load(f)
+    metadata = load_session_metadata(Path(RAW_DATA_PATH) / session, quiet=True)
 
     if not metadata.get("probe_type"):   # empty list, None, or missing key
         probe_type = "behavior"

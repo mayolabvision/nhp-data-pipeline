@@ -42,7 +42,7 @@ function post_rec {
     # Move this session's raw Ripple/Neuropixel files from the local machine to the shared server.
     $targetFolder, $fullSessionName = organize_rawdata_files -session $session
 
-    # Create (or reopen) this session's metadata.json for hand-editing before anything else uses it.
+    # Open the metadata form for this session (writes metadata.json) before anything else uses it.
     create_metadata_json -targetFolder $targetFolder -session $session -MetadataTemplatePath $MetadataTemplatePath
 
     # Neuropixel sessions ("_g0") may still be actively copying onto the server
@@ -247,11 +247,11 @@ function wait_for_catgt_folder {
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~ TRACK METADATA ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-# Ensures this session's server folder ($targetFolder) has a metadata.json
-# describing the recording, then opens it in Notepad so the user can fill it
-# in/edit it by hand before the data goes any further in the pipeline. If a
-# metadata.json doesn't already exist, one is seeded from the template at
-# $MetadataTemplatePath (configured at the top of this profile).
+# Ensures this session's server folder ($targetFolder) has its metadata.json
+# before the data goes any further in the pipeline. It opens the metadata form (show_metadata_form, below), which is
+# pre-filled from this session's existing metadata.json if there is one, or
+# else from the template at $MetadataTemplatePath. If the form can't open or
+# is closed without saving, it offers to open the file in Notepad instead.
 
 function create_metadata_json {
     param(
@@ -265,25 +265,490 @@ function create_metadata_json {
         New-Item -ItemType Directory -Path $targetFolder -Force | Out-Null
     }
 
-    # Destination JSON path
-    $jsonFilePath = Join-Path $targetFolder "metadata.json"
+    Write-Host "Opening the metadata form. Fill it in and click Save; the pipeline continues once the window closes. If you ever need to edit this metadata later, just re-run the pipeline on this session and the form will open again, filled in with what you saved." -ForegroundColor Cyan
 
-    if (-not (Test-Path $jsonFilePath)) {
-        # Copy the template JSON into place only if it doesn't already exist
-        Copy-Item -Path $MetadataTemplatePath -Destination $jsonFilePath -Force
-        Write-Host "Creating new metadata.json from template." -ForegroundColor Cyan
-    } else {
-        Write-Host "Opening existing metadata.json file." -ForegroundColor Cyan
+    $saved = $false
+    try {
+        $saved = show_metadata_form -targetFolder $targetFolder -session $session -MetadataTemplatePath $MetadataTemplatePath
+    } catch {
+        Write-Host "The metadata form could not open: $_" -ForegroundColor Yellow
     }
 
-    Write-Host "Edit the metadata.json file that just opened in Notepad to accurately reflect this recording. Take your time - make sure the values are correct and that the file still follows valid JSON formatting. When you are done, click Save and close Notepad; the pipeline will then continue to the next step. If you ever need to edit this metadata later, just re-run the pipeline on this session and it will re-open metadata.json for you." -ForegroundColor Cyan
+    if ($saved) {
+        Write-Host "Metadata saved to $(Join-Path $targetFolder 'metadata.json')" -ForegroundColor Green
+        Write-Host "........................................................."
+        return
+    }
 
-    # Open in Notepad and wait for the user to close it before continuing the
-    # pipeline, so whatever they enter is saved before later steps run.
-    Start-Process notepad $jsonFilePath -Wait
+    # Fallback: hand-edit the file in Notepad, like before the form existed.
+    $jsonFilePath = Join-Path $targetFolder "metadata.json"
+    $answer = Read-Host "Metadata form closed without saving. Open metadata.json in Notepad instead? (y/N)"
+    if ($answer -match '^[Yy]') {
+        if (-not (Test-Path $jsonFilePath)) {
+            Copy-Item -Path $MetadataTemplatePath -Destination $jsonFilePath -Force
+            Write-Host "Creating new metadata.json from template." -ForegroundColor Cyan
+        }
+        Write-Host "Edit metadata.json in Notepad (keep valid JSON formatting), then click Save and close Notepad to continue." -ForegroundColor Cyan
+        Start-Process notepad $jsonFilePath -Wait
+    }
 
-    Write-Host "Metadata JSON saved to $jsonFilePath" -ForegroundColor Green
+    if (-not (Test-Path $jsonFilePath)) {
+        Write-Host "Warning: $targetFolder has no metadata.json yet." -ForegroundColor Red
+    }
     Write-Host "........................................................."
+}
+
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~ METADATA FORM ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+# ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#
+# show_metadata_form opens a window for filling in a session's metadata, with
+# dropdowns built from the metadata.json files of past sessions on the server
+# ($ServerDataPath) and help text for every field. Saving checks the entries
+# and writes metadata.json into the session folder.
+#
+# The metadata_* helpers below do the reading, checking and writing, and need
+# no window, so they also work in a plain console.
+
+$script:MetadataProbeTypes = @("neuropixel", "plexon", "fhc")
+$script:MetadataHardware = @{
+    neuropixel = @("imec0", "imec1", "imec2", "imec3")
+    plexon     = @("elecA", "elecB", "elecC", "elecD")
+    fhc        = @("elecA", "elecB", "elecC", "elecD")
+}
+$script:MetadataDefaultConfigs = @{
+    neuropixel = @("nhp_long_1.0")
+    plexon     = @("PLX-SP-24-15SE_150-210-100_640-30-540-1_CON_32m-V",
+                   "PLX-VP-16-15ED-150-SE-185-CON_32m-V-85-40_640-CT-500")
+    fhc        = @("125um")
+}
+$script:MetadataKnownKeys = @("sess_name", "monkey", "experimenter",
+    "probe_label", "probe_type", "probe_config", "hardware_config",
+    "probe_depth_mm", "probe_gridHole", "HEeye_VEeye_diode_pupil")
+
+# ---- small text helpers ----------------------------------------------------
+
+function metadata_json_string([string]$s) {
+    # Quote text for JSON (backslashes and double quotes escaped).
+    return '"' + (($s -replace '\\', '\\') -replace '"', '\"') + '"'
+}
+
+function metadata_number([double]$d) {
+    # 0 -> 0.0, 1.25 -> 1.25 (same style Python writes)
+    return $d.ToString("0.0###########", [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+function metadata_list($items, [string]$sep = ",") {
+    # $items are already-formatted values; returns "[a,b]"
+    $parts = @($items | ForEach-Object { $_ })
+    return "[" + ($parts -join $sep) + "]"
+}
+
+function metadata_parse_numbers([string]$text) {
+    # "0, 1.5 2" -> @(0.0, 1.5, 2.0); returns $null if any piece isn't a number
+    $out = New-Object System.Collections.Generic.List[double]
+    foreach ($piece in ($text -split '[,;\s\[\]]+')) {
+        if (-not $piece) { continue }
+        $d = 0.0
+        if (-not [double]::TryParse($piece, [System.Globalization.NumberStyles]::Float,
+                [System.Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { return $null }
+        $out.Add($d)
+    }
+    return ,$out.ToArray()
+}
+
+function metadata_parse_words([string]$text) {
+    # "a1, m1" or ["a1","m1"] -> @("a1","m1")
+    $words = @(($text -replace '[\[\]"'']', '') -split '[,;\s]+' | Where-Object { $_ })
+    return ,$words
+}
+
+# ---- model -----------------------------------------------------------------
+# A session's metadata is kept as:
+#   @{ sess_name; monkey; experimenter; channels = @(4 strings);
+#      probes = List of @{ label; type; config; hardware; depth = double[]; depth_is_list; hole = string[] };
+#      extra = ordered table of any other keys, as compact JSON text }
+
+function metadata_new_model([string]$session) {
+    return @{
+        sess_name    = $session
+        monkey       = ""
+        experimenter = ""
+        channels     = @("10241", "10242", "10243", "10244")
+        probes       = New-Object System.Collections.ArrayList
+        extra        = [ordered]@{}
+    }
+}
+
+function metadata_read_json([string]$path) {
+    # Read a flat metadata.json into the model above.
+    $m = Get-Content -Raw -Path $path | ConvertFrom-Json
+    $md = metadata_new_model ([string]$m.sess_name)
+    $md.monkey = [string]$m.monkey
+    $md.experimenter = [string]$m.experimenter
+    if ($m.HEeye_VEeye_diode_pupil) { $md.channels = @($m.HEeye_VEeye_diode_pupil | ForEach-Object { [string]$_ }) }
+
+    $types = @($m.probe_type)
+    for ($i = 0; $i -lt $types.Count; $i++) {
+        $depthRaw = if ($i -lt @($m.probe_depth_mm).Count) { @($m.probe_depth_mm)[$i] } else { $null }
+        $holeRaw  = if ($i -lt @($m.probe_gridHole).Count) { @($m.probe_gridHole)[$i] } else { $null }
+        [void]$md.probes.Add(@{
+            label         = [string](@($m.probe_label)[$i])
+            type          = ([string]$types[$i]).ToLower()
+            config        = [string](@($m.probe_config)[$i])
+            hardware      = [string](@($m.hardware_config)[$i])
+            depth         = @($depthRaw | ForEach-Object { [double]$_ })
+            depth_is_list = ($depthRaw -is [array])
+            hole          = @($holeRaw | ForEach-Object { [string]$_ })
+        })
+    }
+
+    foreach ($p in $m.PSObject.Properties) {
+        if ($script:MetadataKnownKeys -notcontains $p.Name) {
+            $md.extra[$p.Name] = (ConvertTo-Json -InputObject $p.Value -Compress -Depth 20)
+        }
+    }
+    return $md
+}
+
+function metadata_history([string]$searchRoot) {
+    # Collect values used in past sessions' metadata.json files for the dropdowns.
+    $h = @{
+        monkey = @{}; experimenter = @{}; label = @{}; hole = @{}
+        config = @{ neuropixel = @{}; plexon = @{}; fhc = @{} }
+    }
+    foreach ($t in $script:MetadataProbeTypes) {
+        foreach ($c in $script:MetadataDefaultConfigs[$t]) { $h.config[$t][$c] = 1 }
+    }
+    if ($searchRoot -and (Test-Path $searchRoot)) {
+        $files = Get-ChildItem -Path $searchRoot -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName "metadata.json" } |
+            Where-Object { Test-Path $_ -PathType Leaf }
+        foreach ($f in $files) {
+            try { $md = metadata_read_json $f } catch { continue }
+            if ($md.monkey) { $h.monkey[$md.monkey] = 1 }
+            if ($md.experimenter) { $h.experimenter[$md.experimenter] = 1 }
+            foreach ($p in $md.probes) {
+                if ($p.label) { $h.label[$p.label] = 1 }
+                if ($p.hole.Count -gt 0) { $h.hole[($p.hole -join ", ")] = 1 }
+                if ($p.config -and $h.config.ContainsKey($p.type)) { $h.config[$p.type][$p.config] = 1 }
+            }
+        }
+    }
+    return $h
+}
+
+# ---- checking --------------------------------------------------------------
+
+function metadata_problems($md) {
+    $problems = New-Object System.Collections.Generic.List[string]
+    foreach ($k in @("sess_name", "monkey", "experimenter")) {
+        if (-not ([string]$md[$k]).Trim()) { $problems.Add("$k is empty.") }
+    }
+    if ($md.channels.Count -ne 4 -or @($md.channels | Where-Object { -not ([string]$_).Trim() }).Count -gt 0) {
+        $problems.Add("All 4 eye/diode/pupil channel IDs are needed.")
+    }
+    $seenHw = @{}
+    for ($i = 0; $i -lt $md.probes.Count; $i++) {
+        $p = $md.probes[$i]
+        $name = "Probe $i"
+        if (-not $p.label) { $problems.Add("${name}: label is empty.") }
+        if ($script:MetadataProbeTypes -notcontains $p.type) { $problems.Add("${name}: pick a probe type."); continue }
+        if (-not $p.config) { $problems.Add("${name}: probe config is empty.") }
+        if ($script:MetadataHardware[$p.type] -notcontains $p.hardware) {
+            $problems.Add("${name}: hardware should be one of $($script:MetadataHardware[$p.type] -join ', ') for a $($p.type) probe.")
+        } elseif ($seenHw.ContainsKey($p.hardware)) {
+            $problems.Add("${name}: hardware $($p.hardware) is also used by probe $($seenHw[$p.hardware]).")
+        } else { $seenHw[$p.hardware] = $i }
+        if ($null -eq $p.depth -or $p.depth.Count -eq 0) { $problems.Add("${name}: depth must be a number in mm (fhc: one or more numbers, comma-separated).") }
+        elseif ($p.type -ne "fhc" -and $p.depth.Count -gt 1) { $problems.Add("${name}: only fhc probes take more than one depth.") }
+        if ($p.hole.Count -eq 0) { $problems.Add("${name}: grid hole is empty (e.g. a1, m1).") }
+    }
+    return ,$problems.ToArray()
+}
+
+# ---- writing ---------------------------------------------------------------
+
+function metadata_depth_value($p, [string]$sep) {
+    $nums = @($p.depth | ForEach-Object { metadata_number $_ })
+    if ($p.type -eq "fhc" -or $p.depth_is_list -or $nums.Count -gt 1) { return (metadata_list $nums $sep) }
+    return $nums[0]
+}
+
+function metadata_to_json($md) {
+    $q = { param($s) metadata_json_string $s }
+    $col = {
+        param($field, $fmt)
+        metadata_list @($md.probes | ForEach-Object { & $fmt $_ })
+    }
+    $lines1 = @(
+        "  `"sess_name`": $(& $q $md.sess_name)",
+        "  `"monkey`": $(& $q $md.monkey)",
+        "  `"experimenter`": $(& $q $md.experimenter)"
+    )
+    $lines2 = @(
+        "  `"probe_label`": $(& $col 'label' { param($p) metadata_json_string $p.label })",
+        "  `"probe_type`": $(& $col 'type' { param($p) metadata_json_string $p.type })",
+        "  `"probe_config`": $(& $col 'config' { param($p) metadata_json_string $p.config })",
+        "  `"hardware_config`": $(& $col 'hardware' { param($p) metadata_json_string $p.hardware })",
+        "  `"probe_depth_mm`": $(& $col 'depth' { param($p) metadata_depth_value $p ',' })",
+        "  `"probe_gridHole`": $(& $col 'hole' { param($p) metadata_list @($p.hole | ForEach-Object { metadata_json_string $_ }) })"
+    )
+    $lines3 = @("  `"HEeye_VEeye_diode_pupil`": $(metadata_list @($md.channels | ForEach-Object { metadata_json_string $_ }))")
+    $blocks = @(($lines1 -join ",`n"), ($lines2 -join ",`n"), ($lines3 -join ",`n"))
+    if ($md.extra.Count -gt 0) {
+        $blocks += (@($md.extra.Keys | ForEach-Object { "  $(metadata_json_string $_): $($md.extra[$_])" }) -join ",`n")
+    }
+    return "{`n" + ($blocks -join ",`n`n") + "`n}`n"
+}
+
+function metadata_write($md, [string]$folder) {
+    # UTF-8 without a byte-order mark (Python's json and MATLAB both choke on one).
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    $jsonPath = Join-Path $folder "metadata.json"
+    [System.IO.File]::WriteAllText($jsonPath, (metadata_to_json $md), $utf8)
+    return $jsonPath
+}
+
+# ---- the window ------------------------------------------------------------
+
+function show_metadata_form {
+    # Returns $true if the user saved, $false if they closed the window.
+    param(
+        [Parameter(Mandatory = $true)][string]$targetFolder,
+        [string]$session,
+        [string]$MetadataTemplatePath,
+        [string]$historyRoot = $ServerDataPath
+    )
+
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+
+    $maxProbes = 6
+    $isSTA = [System.Threading.Thread]::CurrentThread.GetApartmentState() -eq [System.Threading.ApartmentState]::STA
+
+    # What to start from: this session's existing metadata, else the template.
+    $existing = Join-Path $targetFolder "metadata.json"
+    $notice = ""
+    if (Test-Path $existing -PathType Leaf) {
+        $md = metadata_read_json $existing
+        $notice = "Loaded this session's existing metadata.json."
+    } elseif ($MetadataTemplatePath -and (Test-Path $MetadataTemplatePath -PathType Leaf)) {
+        $md = metadata_read_json $MetadataTemplatePath
+        $notice = "Started from the template $(Split-Path $MetadataTemplatePath -Leaf)."
+    } else {
+        $md = metadata_new_model $session
+    }
+    if ($session) { $md.sess_name = $session }
+
+    Write-Host "Reading past sessions in $historyRoot for the dropdown lists..." -ForegroundColor Cyan
+    $hist = metadata_history $historyRoot
+
+    $font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $hintColor = [System.Drawing.Color]::DimGray
+    $tips = New-Object System.Windows.Forms.ToolTip
+    $tips.AutoPopDelay = 20000
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "Session metadata - $($md.sess_name)"
+    $form.Font = $font
+    $form.StartPosition = "CenterScreen"
+    $form.FormBorderStyle = "FixedDialog"
+    $form.MaximizeBox = $false
+    $form.ClientSize = New-Object System.Drawing.Size(940, (330 + 32 * $maxProbes))
+    $form.TopMost = $true
+
+    function add_label([string]$text, [int]$x, [int]$y, [int]$w = 120, [bool]$hint = $false) {
+        $l = New-Object System.Windows.Forms.Label
+        $l.Text = $text; $l.Location = New-Object System.Drawing.Point($x, $y)
+        $l.Size = New-Object System.Drawing.Size($w, 20)
+        if ($hint) { $l.ForeColor = $hintColor }
+        $form.Controls.Add($l); return $l
+    }
+    function add_combo([int]$x, [int]$y, [int]$w, $items, [string]$value, [bool]$free = $true) {
+        $c = New-Object System.Windows.Forms.ComboBox
+        $c.Location = New-Object System.Drawing.Point($x, $y)
+        $c.Size = New-Object System.Drawing.Size($w, 24)
+        $c.DropDownStyle = if ($free) { "DropDown" } else { "DropDownList" }
+        foreach ($it in @($items | Sort-Object)) { [void]$c.Items.Add($it) }
+        if ($free) {
+            $c.Text = $value
+            if ($isSTA) { $c.AutoCompleteMode = "SuggestAppend"; $c.AutoCompleteSource = "ListItems" }
+        } elseif ($value -and $c.Items.Contains($value)) { $c.SelectedItem = $value }
+        $form.Controls.Add($c); return $c
+    }
+    function add_text([int]$x, [int]$y, [int]$w, [string]$value) {
+        $t = New-Object System.Windows.Forms.TextBox
+        $t.Location = New-Object System.Drawing.Point($x, $y)
+        $t.Size = New-Object System.Drawing.Size($w, 24)
+        $t.Text = $value
+        $form.Controls.Add($t); return $t
+    }
+
+    # ---- session fields
+    [void](add_label "Session name" 15 18)
+    $tbSess = add_text 140 15 300 $md.sess_name
+    $tips.SetToolTip($tbSess, "The session folder name, e.g. kendra_scrappy_0001a (without _g0).")
+    [void](add_label "Session folder name, without the _g0 that SpikeGLX adds." 450 18 470 $true)
+    [void](add_label "Monkey" 15 50)
+    $cbMonkey = add_combo 140 47 300 $hist.monkey.Keys $md.monkey
+    [void](add_label "Pick from the list or type a new name." 450 50 300 $true)
+    [void](add_label "Experimenter" 15 82)
+    $cbExp = add_combo 140 79 300 $hist.experimenter.Keys $md.experimenter
+    [void](add_label "Pick from the list or type a new name." 450 82 300 $true)
+
+    [void](add_label "Ripple analog channels" 15 120 125)
+    $chanNames = @("Horizontal eye", "Vertical eye", "Photodiode", "Pupil")
+    $tbChan = @()
+    for ($k = 0; $k -lt 4; $k++) {
+        [void](add_label $chanNames[$k] (140 + 110 * $k) 105 105 $true)
+        $val = if ($k -lt $md.channels.Count) { $md.channels[$k] } else { "" }
+        $tbChan += (add_text (140 + 110 * $k) 125 100 $val)
+    }
+    $tips.SetToolTip($tbChan[0], "Ripple channel ID for each analog signal (default 10241 to 10244).")
+    [void](add_label "Ripple analog input channel IDs (usually 10241 to 10244)." 590 128 340 $true)
+
+    # ---- probes
+    [void](add_label "Number of probes" 15 172)
+    $nud = New-Object System.Windows.Forms.NumericUpDown
+    $nud.Location = New-Object System.Drawing.Point(140, 169); $nud.Size = New-Object System.Drawing.Size(60, 24)
+    $nud.Minimum = 0; $nud.Maximum = $maxProbes; $nud.Value = [Math]::Min($md.probes.Count, $maxProbes)
+    $form.Controls.Add($nud)
+    [void](add_label "Use 0 for a behavior-only session." 210 172 300 $true)
+
+    $cols = @{ name = 15; label = 80; type = 200; config = 315; hw = 600; depth = 690; hole = 810 }
+    $y0 = 205
+    [void](add_label "Label" $cols.label $y0 110)
+    [void](add_label "Type" $cols.type $y0 110)
+    [void](add_label "Probe config" $cols.config $y0 280)
+    [void](add_label "Hardware" $cols.hw $y0 85)
+    [void](add_label "Depth (mm)" $cols.depth $y0 110)
+    [void](add_label "Grid hole" $cols.hole $y0 110)
+
+    $rows = @()
+    for ($i = 0; $i -lt $maxProbes; $i++) {
+        $p = if ($i -lt $md.probes.Count) { $md.probes[$i] } else { $null }
+        $y = $y0 + 24 + 32 * $i
+        $row = @{}
+        $row.name = add_label "Probe $i" $cols.name ($y + 3) 60
+        $row.label = add_combo $cols.label $y 110 $hist.label.Keys $(if ($p) { $p.label } else { "" })
+        $row.type = add_combo $cols.type $y 105 $script:MetadataProbeTypes $(if ($p) { $p.type } else { "" }) $false
+        $row.config = add_combo $cols.config $y 275 @() $(if ($p) { $p.config } else { "" })
+        $row.hw = add_combo $cols.hw $y 80 @() "" $false
+        $depthText = if ($p) { (@($p.depth | ForEach-Object { metadata_number $_ }) -join ", ") } else { "0.0" }
+        $row.depth = add_text $cols.depth $y 110 $depthText
+        $row.hole = add_combo $cols.hole $y 110 $hist.hole.Keys $(if ($p) { $p.hole -join ", " } else { "" })
+        $row.depth_is_list = if ($p) { $p.depth_is_list } else { $false }
+        $row.type.Tag = $i
+        $rows += $row
+        if ($p) { $row.wantHw = $p.hardware } else { $row.wantHw = "" }
+    }
+    $tips.SetToolTip($rows[0].label, "Hemisphere + brain area, e.g. lFEF, rSC.")
+    $tips.SetToolTip($rows[0].config, "neuropixel: e.g. nhp_long_1.0. plexon: the probe map file name. fhc: e.g. 125um.")
+    $tips.SetToolTip($rows[0].hw, "neuropixel: imec0, imec1 ... (SpikeGLX). plexon/fhc: the Ripple front-end port, elecA to elecD.")
+    $tips.SetToolTip($rows[0].depth, "Depth in mm. fhc: one depth per unit/file, separated by commas.")
+    $tips.SetToolTip($rows[0].hole, "Recording grid hole, e.g. a1, m1.")
+
+    function refresh_row_choices($row) {
+        # Fill Probe config and Hardware lists for the row's probe type.
+        $t = [string]$row.type.SelectedItem
+        $keepCfg = $row.config.Text
+        $keepHw = if ($row.hw.SelectedItem) { [string]$row.hw.SelectedItem } else { $row.wantHw }
+        $row.config.Items.Clear(); $row.hw.Items.Clear()
+        if ($t -and $hist.config.ContainsKey($t)) {
+            foreach ($c in @($hist.config[$t].Keys | Sort-Object)) { [void]$row.config.Items.Add($c) }
+            foreach ($h in $script:MetadataHardware[$t]) { [void]$row.hw.Items.Add($h) }
+        }
+        $row.config.Text = $keepCfg
+        if ($keepHw -and $row.hw.Items.Contains($keepHw)) { $row.hw.SelectedItem = $keepHw }
+    }
+    function refresh_visible {
+        for ($i = 0; $i -lt $maxProbes; $i++) {
+            $on = $i -lt $nud.Value
+            foreach ($k in @("name", "label", "type", "config", "hw", "depth", "hole")) { $rows[$i][$k].Visible = $on }
+        }
+    }
+    foreach ($row in $rows) {
+        refresh_row_choices $row
+        $row.type.Add_SelectedIndexChanged({ param($s, $e) refresh_row_choices $rows[[int]$s.Tag] })
+    }
+    $nud.Add_ValueChanged({ refresh_visible })
+    refresh_visible
+
+    # ---- bottom
+    $yb = $y0 + 24 + 32 * $maxProbes + 10
+    $help = New-Object System.Windows.Forms.Label
+    $help.Location = New-Object System.Drawing.Point(15, $yb)
+    $help.Size = New-Object System.Drawing.Size(910, 128)
+    $help.BorderStyle = "FixedSingle"
+    $help.Padding = New-Object System.Windows.Forms.Padding(6)
+    $help.ForeColor = $hintColor
+    $help.Text = (@(
+        "Probe 0 is the first probe; its number is the probe_id the cluster jobs use.",
+        "Label: hemisphere + brain area, e.g. lFEF, rFEF, rSC.",
+        "Type: neuropixel (recorded with SpikeGLX), or plexon / fhc (recorded through the Ripple).",
+        "Probe config: neuropixel: e.g. nhp_long_1.0.  plexon: the probe map file name (in /ix1/pmayo/probes).  fhc: electrode spec, e.g. 125um.",
+        "Hardware: neuropixel: imec0, imec1 ... (SpikeGLX probe number).  plexon / fhc: the Ripple front-end port, elecA to elecD.",
+        "Depth (mm): how deep the probe went.  fhc: one depth per unit/file, separated by commas, e.g. 0.5, 1.2, 2.0.",
+        "Grid hole: the recording grid hole, e.g. a1, m1."
+    ) -join "`r`n")
+    $form.Controls.Add($help)
+    $yb = $yb + 138
+    [void](add_label "Saving checks the entries and writes metadata.json into:" 15 $yb 800 $true)
+    [void](add_label $targetFolder 15 ($yb + 20) 800 $true)
+    if ($notice) { $n = add_label $notice 15 ($yb + 40) 800 $true; $n.ForeColor = [System.Drawing.Color]::DarkOrange }
+
+    $btnSave = New-Object System.Windows.Forms.Button
+    $btnSave.Text = "Save"; $btnSave.Size = New-Object System.Drawing.Size(100, 30)
+    $btnSave.Location = New-Object System.Drawing.Point(715, ($yb + 60))
+    $form.Controls.Add($btnSave)
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = "Cancel"; $btnCancel.Size = New-Object System.Drawing.Size(100, 30)
+    $btnCancel.Location = New-Object System.Drawing.Point(825, ($yb + 60))
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $form.Controls.Add($btnCancel)
+    $form.CancelButton = $btnCancel
+    $form.ClientSize = New-Object System.Drawing.Size(940, ($yb + 105))
+
+    $btnSave.Add_Click({
+        $new = metadata_new_model $tbSess.Text.Trim()
+        $new.monkey = $cbMonkey.Text.Trim()
+        $new.experimenter = $cbExp.Text.Trim()
+        $new.channels = @($tbChan | ForEach-Object { $_.Text.Trim() })
+        $new.extra = $md.extra
+        for ($i = 0; $i -lt $nud.Value; $i++) {
+            $r = $rows[$i]
+            [void]$new.probes.Add(@{
+                label         = $r.label.Text.Trim()
+                type          = [string]$r.type.SelectedItem
+                config        = $r.config.Text.Trim()
+                hardware      = [string]$r.hw.SelectedItem
+                depth         = (metadata_parse_numbers $r.depth.Text)
+                depth_is_list = $r.depth_is_list
+                hole          = (metadata_parse_words $r.hole.Text)
+            })
+        }
+        $problems = metadata_problems $new
+        if ($problems.Count -gt 0) {
+            [void][System.Windows.Forms.MessageBox]::Show(
+                "Please fix these before saving:`n`n- " + ($problems -join "`n- "),
+                "Metadata needs a fix", "OK", "Warning")
+            return
+        }
+        try {
+            $paths = metadata_write $new $targetFolder
+            Write-Host "Saved $paths" -ForegroundColor Green
+            $form.DialogResult = [System.Windows.Forms.DialogResult]::OK
+            $form.Close()
+        } catch {
+            [void][System.Windows.Forms.MessageBox]::Show("Could not save: $_", "Save failed", "OK", "Error")
+        }
+    })
+
+    $result = $form.ShowDialog()
+    $form.Dispose()
+    return ($result -eq [System.Windows.Forms.DialogResult]::OK)
 }
 
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -364,8 +829,8 @@ function data_to_cluster {
         }
     }
 
-    # metadata.json can be hand-edited at any time (e.g. by re-running the
-    # pipeline just to reopen and update it), so always re-copy it here even
+    # metadata.json can be edited at any time (e.g. by re-running the
+    # pipeline just to reopen the form), so always re-copy it here even
     # though it may already exist on the cluster - unlike the raw data files
     # above, it's small and its whole point is to reflect whatever was most
     # recently edited.
