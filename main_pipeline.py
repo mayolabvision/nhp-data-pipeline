@@ -41,6 +41,8 @@ def run_preprocess(session, probe_id=0, protocol=None):
     return profile
 
 def run_shakeTrimming(session, probe_id=0, protocol=None):
+    use_all_cores_in_workers()
+
     profile_cls = get_recording_profile(session, probe_id)
     profile = profile_cls(session, probe_id, Path(PROTOCOLS_PATH) / protocol)
 

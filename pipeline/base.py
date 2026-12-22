@@ -37,7 +37,9 @@ class RecordingProfile(ABC):
         self.metrics_path = None
         self.tbl_path = None
         self.figs_path = None
+        self.crop_startSec = 0
         self.crop_endSec = None
+        self.suggested_endSec = None
 
     def load_metadata(self):
         """Load metadata.json for this session (see pipeline/metadata.py)."""

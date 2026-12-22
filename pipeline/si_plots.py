@@ -21,7 +21,7 @@ from spikeinterface.widgets import UnitSummaryWidget
 
 from medicine.plotting import plot_motion_correction
 
-from kilosort.io import load_ops
+from kilosort.io import load_ops, bfile_from_ops
 from kilosort.data_tools import (
     mean_waveform, cluster_templates, get_good_cluster, get_cluster_spikes,
     get_spike_waveforms, get_best_channels
@@ -41,9 +41,12 @@ def plot_probe_motion(profile):
     ax1.plot(time_bins, motion, color="black", linewidth=2)
     ax1.plot(time_bins, motion_s, color="red", linewidth=2)
  
-    ax1.axvline(0, linestyle='--')
+    ax1.axvline(profile.crop_startSec, linestyle='--')
     if profile.crop_endSec is not None:
         ax1.axvline(profile.crop_endSec, linestyle='--')
+    if profile.suggested_endSec != profile.crop_endSec:
+        ax1.axvline(profile.suggested_endSec, linestyle=':', color="gray", label="suggested end")
+        ax1.legend()
 
     ax1.set_xlabel("Time [sec]")
     ax1.set_ylabel("Motion [$\\mu$m]")
@@ -307,9 +310,15 @@ def plot_ks_units(profile, cluster_id):
         ops['filename'] = str(fname)
         np.save(profile.sorter_path / 'sorter_output' / 'ops.npy', ops)
 
+    # With a trimmed start, Kilosort would add the start time to the spike times twice here
+    bfile = None
+    if profile.crop_startSec > 0:
+        bfile = bfile_from_ops(load_ops(profile.sorter_path / 'sorter_output' / 'ops.npy'))
+        bfile.imin = 0
+
     # Get the mean spike waveform and mean templates for the cluster
     mean_wv, spike_subset = mean_waveform(cluster_id, profile.sorter_path / 'sorter_output', n_spikes=500,
-                                          bfile=None, best=True)
+                                          bfile=bfile, best=True)
     mean_temp = cluster_templates(cluster_id, profile.sorter_path / 'sorter_output', mean=True,
                                   best=True, spike_subset=spike_subset)
     chan = get_best_channels(profile.sorter_path / 'sorter_output')[cluster_id]
@@ -319,7 +328,7 @@ def plot_ks_units(profile, cluster_id):
     t2 = spike_times / ops['fs']
     t = (np.arange(ops['nt']) / ops['fs']) * 1000
     # Get single-channel waveform for each spike
-    waves = get_spike_waveforms(spike_times, profile.sorter_path / 'sorter_output', chan=chan)
+    waves = get_spike_waveforms(spike_times, profile.sorter_path / 'sorter_output', bfile=bfile, chan=chan)
 
 
     fig = plt.figure(figsize=(12, 10))  # adjust as needed

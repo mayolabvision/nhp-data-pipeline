@@ -14,7 +14,7 @@ warnings.filterwarnings("ignore", category=pd.errors.SettingWithCopyWarning)
 
 from .base import RecordingProfile
 from config import RAW_DATA_PATH
-from .path_utils import get_preprocess_hash, get_motion_hash, get_trim_hash, save_params, get_sorter_hash, get_sparse_hash
+from .path_utils import get_preprocess_hash, get_motion_hash, get_trim_hash, save_params, get_sorter_hash, get_sparse_hash, load_trim_times, add_trim_times_to_hash
 from .si_tools import run_motion_correction, save_processed_recording, detect_motion_cutoffs, get_mean_waveforms, get_mean_templates
 from .si_tools import find_missing_extensions, add_extension_arrays_to_metrics, select_sparse_contacts
 from .si_plots import plot_probe_motion, plot_preprocessing_steps, plot_probe_peaks, plot_noise_levels, plot_motion_correction_traces, plot_analyzer_sess, plot_si_units, plot_ks_units
@@ -55,6 +55,10 @@ class NeuropixelProfile(RecordingProfile):
             self.shake_hash = (ppShake_hash + moShake_hash)    
             self.shake_path = self.data_path / "shake_trimming" / self.shake_hash
             save_params(self.shake_path / "params.json", self.shake_params)
+
+            # Start/end times typed in by hand (optional)
+            self.trim_times = load_trim_times(self.data_path.parent, self.metadata['hardware_config'])
+            self.trim_hash = add_trim_times_to_hash(self.trim_hash, self.trim_times)
         else:
             self.trim_hash = "nocrop"
             self.shake_hash = "nocrop"
@@ -146,6 +150,23 @@ class NeuropixelProfile(RecordingProfile):
         print("~~~~~~~~~~~~~PIPELINE STAGE 1: PREPROCESSING COMPLETE~~~~~~~~~~~~~~~")
         print(f"===================================================================")
    
+    def _find_trim_times(self, recording):
+        """
+        Set the start and end (in sec) of the part of the recording to keep. The end comes from
+        the motion estimate, unless trim_times.json has other times for this probe.
+        """
+        self.suggested_endSec = detect_motion_cutoffs(recording, self)
+
+        start, end = self.trim_times.get(self.metadata['hardware_config'][self.probe_id], [None, None])
+        self.crop_startSec = 0 if start is None else start
+        self.crop_endSec = self.suggested_endSec if end is None else min(end, recording.get_total_duration())
+
+        if not 0 <= self.crop_startSec < self.crop_endSec:
+            raise ValueError(f"Trim start ({self.crop_startSec} s) must be 0 or more and before the end ({self.crop_endSec} s)")
+
+        print(f"Suggested end      =  {self.suggested_endSec:.0f} sec")
+        print(f"Keeping            =  {self.crop_startSec:.0f} to {self.crop_endSec:.0f} sec")
+
     def shake_trimming(self):
         if self.protocol.get('shake_trimming'):
             os.makedirs(self.shake_path, exist_ok=True)
@@ -155,10 +176,12 @@ class NeuropixelProfile(RecordingProfile):
             raw_recording = read_spikeglx(self.data_path, stream_name=f'imec{self.probe_id}.ap', load_sync_channel=False)
             
             print(f"Estimating probe motion to crop out shaking...........................")
-            crop_endSec = detect_motion_cutoffs(raw_recording, self)
+            self._find_trim_times(raw_recording)
+            plot_probe_motion(self)
+            print(f"===== probe motion w/ cutoff plotted: {self.figs_path / 'probe_motion_cutoff.png'} =====")
             
             Fs = raw_recording.get_sampling_frequency()
-            crop_recording = raw_recording.frame_slice(start_frame=0, end_frame=crop_endSec*Fs) 
+            crop_recording = raw_recording.frame_slice(start_frame=self.crop_startSec*Fs, end_frame=self.crop_endSec*Fs) 
             print("--------------------------------------------------")
             print("Duration of full recording (min):", round((raw_recording.get_num_samples(segment_index=0)/raw_recording.get_sampling_frequency())/60))
             print("Duration of crop recording (min):", round((crop_recording.get_num_samples(segment_index=0)/crop_recording.get_sampling_frequency())/60))
@@ -206,8 +229,10 @@ class NeuropixelProfile(RecordingProfile):
         
         if self.protocol.get('shake_trimming'):
             print(f"Finding time to trim recording due to excessive motion.......................")
-            self.crop_endSec = detect_motion_cutoffs(recording, self)
+            self._find_trim_times(recording)
             custom_sorter_params['tmax'] = self.crop_endSec
+            if self.crop_startSec > 0:
+                custom_sorter_params['tmin'] = self.crop_startSec
             
             if not (Path(self.figs_path) / "probe_motion_cutoff.png").is_file(): 
                 plot_probe_motion(self)
@@ -289,12 +314,15 @@ class NeuropixelProfile(RecordingProfile):
             recording = load(self.preprocess_path / 'output')
             recording = self._drop_sparse_channels(recording)
             if self.protocol.get('shake_trimming'):
-                self.crop_endSec = detect_motion_cutoffs(recording, self)
+                self._find_trim_times(recording)
                 Fs = recording.get_sampling_frequency()
-                recording = recording.frame_slice(start_frame=0, end_frame=self.crop_endSec*Fs)
+                recording = recording.frame_slice(start_frame=self.crop_startSec*Fs, end_frame=self.crop_endSec*Fs)
 
             print(f"Loading in sorting outputs......................")
             sorting = load(self.sorter_path)
+            if self.crop_startSec > 0:
+                # Sorted spike times count from the start of the full recording, so shift them to match
+                sorting = sorting.frame_slice(start_frame=int(self.crop_startSec*Fs), end_frame=int(self.crop_endSec*Fs))
 
             print(f"Postprocessing sorted recording......................")
             if not self.analyzer_path.is_dir():
@@ -405,6 +433,10 @@ class NeuropixelProfile(RecordingProfile):
                                          load_extensions=True, format="binary_folder")
 
         os.makedirs(Path(self.figs_path) / "clusters", exist_ok=True)
+
+        if self.protocol.get('shake_trimming'):
+            start, _ = self.trim_times.get(self.metadata['hardware_config'][self.probe_id], [None, None])
+            self.crop_startSec = 0 if start is None else start
         
         # ---- Chunking logic ----
         n_rows = len(metrics)

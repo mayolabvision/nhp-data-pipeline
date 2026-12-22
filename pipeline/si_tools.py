@@ -11,7 +11,7 @@ from scipy.ndimage import gaussian_filter1d
 
 from spikeinterface.core import set_global_job_kwargs, BaseRecording
 from spikeinterface.extractors import get_neo_streams, read_spikeglx
-from spikeinterface.preprocessing import apply_preprocessing_pipeline, bandpass_filter, compute_motion
+from spikeinterface.preprocessing import apply_preprocessing_pipeline, bandpass_filter, compute_motion, get_motion_parameters_preset
 from spikeinterface.core.motion import Motion
 from spikeinterface.sortingcomponents.peak_detection import detect_peaks
 from spikeinterface.sortingcomponents.peak_localization import localize_peaks
@@ -48,20 +48,35 @@ def detect_motion_cutoffs(recording, self):
     
     save_path = Path(self.shake_path)
     if not (save_path / 'motion.npy').is_file():
-        pp_recording = apply_preprocessing_pipeline(recording, self.protocol["shake_trimming"]["preprocessing"])
-        
         depths = recording.get_channel_locations()
         max_depth = int(depths.max(axis=0)[1]) 
 
-        est_kwargs = self.protocol["shake_trimming"].get("estimate_motion_kwargs", {})
+        est_kwargs = dict(self.protocol["shake_trimming"].get("estimate_motion_kwargs", {}))
         est_kwargs["win_scale_um"] = max_depth
+        preset = est_kwargs.pop("method", "medicine")
 
-        motion = compute_motion(pp_recording,
-                    preset=self.protocol["shake_trimming"].get("estimate_motion_kwargs", {}).pop("method", "medicine"),
-                    detect_kwargs=self.protocol["shake_trimming"].get("detect_kwargs", {}),
-                    localize_peaks_kwargs=self.protocol["shake_trimming"].get("localize_peaks_kwargs", {}),
-                    estimate_motion_kwargs=est_kwargs, **job_kwargs
-                    )
+        # Finding the peaks is the slow part, so use the ones motion correction saved, if any
+        peaks_path = Path(self.preprocess_path).parent / "peaks.npy"
+        peak_locs_path = Path(self.preprocess_path).parent / "peak_locations.npy"
+
+        if peaks_path.is_file() and peak_locs_path.is_file():
+            print(f"Using peaks saved by motion correction: {peaks_path}")
+            est_kwargs = {**get_motion_parameters_preset(preset)["estimate_motion_kwargs"], **est_kwargs}
+            motion = estimate_motion(
+                        recording=recording,
+                        peaks=np.load(peaks_path),
+                        peak_locations=np.load(peak_locs_path),
+                        progress_bar=True,
+                        **est_kwargs)
+        else:
+            print("No saved peaks from motion correction, finding them now")
+            pp_recording = apply_preprocessing_pipeline(recording, self.protocol["shake_trimming"]["preprocessing"])
+            motion = compute_motion(pp_recording,
+                        preset=preset,
+                        detect_kwargs=self.protocol["shake_trimming"].get("detect_kwargs", {}),
+                        localize_peaks_kwargs=self.protocol["shake_trimming"].get("localize_peaks_kwargs", {}),
+                        estimate_motion_kwargs=est_kwargs, **job_kwargs
+                        )
          
         np.save(save_path / 'motion.npy', motion.displacement[0])
         np.save(save_path / 'time_bins.npy', motion.temporal_bins_s[0])

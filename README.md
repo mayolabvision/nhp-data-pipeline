@@ -27,9 +27,19 @@ Loads raw data for a given session and probe, converts Ripple files to binary if
 > Runs on: **SMP cluster, smp partition** (32 CPUs, 200 GB)
 
 ### 2. Shake Trimming — `slurm/submit_trimming.sh`
-Estimates probe drift across the recording and flags or removes epochs where motion exceeds a stability threshold. This is an optional step controlled by the protocol file.
+Estimates probe drift across the recording and flags or removes epochs where motion exceeds a stability threshold. This is an optional step controlled by the protocol file (`shake_trimming`).
 
-> Runs on: **SMP cluster**
+It suggests where to end the recording and draws `probe_motion_cutoff.png` in the session's `figs` folder. Peaks saved by motion correction are reused, so this is much faster if preprocessing ran with motion correction in the same protocol.
+
+To pick your own times, put a `trim_times.json` in the session folder with `[start, end]` in seconds for each probe. `null`, or leaving a probe out, keeps the automatic value:
+
+```json
+{"imec0": [0, 3450], "imec1": [600, null]}
+```
+
+Sorting and postprocessing then use those times. Changing them gives a new output folder, so all probes need to be sorted again.
+
+> Runs on: **SMP cluster, smp partition** (32 CPUs, 200 GB)
 
 ### 3. Spike Sorting — `slurm/submit_sorting.sh`
 Runs **Kilosort 4** (via SpikeInterface) on the preprocessed recording. GPU-accelerated. Supports per-probe parallelism via SLURM array jobs.

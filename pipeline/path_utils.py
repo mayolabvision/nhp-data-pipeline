@@ -105,6 +105,39 @@ def get_trim_hash(motion_params: dict):
 
     return pp_hash, params_hash, trim_hash, full_params
 
+def load_trim_times(session_path: Path, hardware_config: list):
+    """
+    Read the optional trim_times.json in the session folder, which overrides the automatic cut.
+    It holds [start, end] in seconds for each probe, e.g. {"imec0": [0, 3450], "imec1": [600, null]}.
+    null (or leaving a probe out) means use the automatic value.
+    """
+    trim_file = Path(session_path) / "trim_times.json"
+    if not trim_file.is_file():
+        return {}
+
+    with open(trim_file) as f:
+        trim_times = json.load(f)
+
+    for probe, times in trim_times.items():
+        if probe not in hardware_config:
+            raise ValueError(f"{trim_file}: '{probe}' is not a probe in metadata.json {hardware_config}")
+        if not isinstance(times, list) or len(times) != 2:
+            raise ValueError(f"{trim_file}: '{probe}' should be [start, end] in seconds, got {times}")
+
+    # A probe with no times set is the same as leaving it out
+    return {probe: times for probe, times in trim_times.items() if times != [None, None]}
+
+def add_trim_times_to_hash(trim_hash: str, trim_times: dict):
+    """
+    Give each set of typed-in trim times its own output folder. All probes' times go in,
+    because the MATLAB table looks for every probe under the same hash.
+    """
+    if not trim_times:
+        return trim_hash
+
+    trim_str = trim_hash + json.dumps(trim_times, sort_keys=True)
+    return hashlib.md5(trim_str.encode('utf-8')).hexdigest()
+
 def get_sorter_hash(sorter_params: dict):
     default_params = get_default_sorter_params(sorter_params['sorter_name'])
 
