@@ -52,7 +52,7 @@ function PROCESS_RECORDING(session_name,varargin)
 defaultRAW_PATH   =  '/Volumes/lab_NHPdata';
 defaultOUT_PATH   =  '/Volumes/lab_NHPdata-processed';
 defaultNEV_PATH   =   '/Users/kendranoneman/Packages/nevutils';
-defaultHELP_PATH  =  '/Users/kendranoneman/Projects/mayo/helperfunctions';
+defaultHELP_PATH  =  '/Users/kendranoneman/Packages/helperfunctions';
 
 %% Parse required/optional input arguments
 p = inputParser;
@@ -423,18 +423,22 @@ end
 %   <session>-<short_sorter_id>.mat  when SORTER_HASH is set
 %   <session>-nasnet.mat             when NET_PATH (nasnet) sorting was used
 %   <session>.mat                    otherwise (unsorted / behavior-only)
+% When INCLUDE_ITI is true, '-wITIs' is added before .mat in all three.
 S = unify_taskTables(S1,unique(taskTypes));
 
 if ~exist(fullfile(OUT_PATH, session_name, 'tables'), 'dir'), mkdir(fullfile(OUT_PATH, session_name, 'tables')); end
 
+iti_suffix = '';
+if INCLUDE_ITI, iti_suffix = '-wITIs'; end
+
 if SORTER_HASH
     short_id = shorten_sorter_path(SORTER_HASH, fullfile(OUT_PATH, session_name, 'tables'));
-    save(fullfile(OUT_PATH, session_name, 'tables', sprintf('%s-%s.mat', session_name, short_id)), 'S', '-v7.3');
+    save(fullfile(OUT_PATH, session_name, 'tables', sprintf('%s-%s%s.mat', session_name, short_id, iti_suffix)), 'S', '-v7.3');
 else
     if NET_PATH
-        save(fullfile(OUT_PATH,session_name,'tables',sprintf('%s-nasnet.mat',session_name)), 'S', '-v7.3');
+        save(fullfile(OUT_PATH,session_name,'tables',sprintf('%s-nasnet%s.mat',session_name,iti_suffix)), 'S', '-v7.3');
     else
-        save(fullfile(OUT_PATH,session_name,'tables',sprintf('%s.mat',session_name)), 'S', '-v7.3');
+        save(fullfile(OUT_PATH,session_name,'tables',sprintf('%s%s.mat',session_name,iti_suffix)), 'S', '-v7.3');
     end
 end
 

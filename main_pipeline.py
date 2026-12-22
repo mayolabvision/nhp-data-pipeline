@@ -4,6 +4,7 @@ import os
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 from pipeline import get_recording_profile, save_protocol_to_dict
+from pipeline.path_utils import print_time
 from config import PROTOCOLS_PATH
 
 def use_all_cores_in_workers():
@@ -18,6 +19,7 @@ def use_all_cores_in_workers():
     os.register_at_fork(after_in_child=lambda: os.sched_setaffinity(0, cores))
 
 def run_preprocess(session, probe_id=0, protocol=None):
+    print_time("packages imported")
     use_all_cores_in_workers()
 
     profile_cls = get_recording_profile(session, probe_id)
@@ -41,6 +43,7 @@ def run_preprocess(session, probe_id=0, protocol=None):
     return profile
 
 def run_shakeTrimming(session, probe_id=0, protocol=None):
+    print_time("packages imported")
     use_all_cores_in_workers()
 
     profile_cls = get_recording_profile(session, probe_id)

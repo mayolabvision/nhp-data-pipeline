@@ -2,9 +2,14 @@ import json
 import hashlib
 from pathlib import Path
 import copy
+from datetime import datetime
 
 from spikeinterface.preprocessing import get_motion_parameters_preset
 from spikeinterface.sorters import get_default_sorter_params
+
+def print_time(step):
+    """Print the clock time a step finished, so the log shows where the time went."""
+    print(f"[{datetime.now():%H:%M:%S}] {step}", flush=True)
 
 def print_protocol(profile):
     print(f"===================================================================")

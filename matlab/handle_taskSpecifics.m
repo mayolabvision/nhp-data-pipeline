@@ -388,9 +388,11 @@ case 'purs'
         num2cell(detect_saccades(v(:, f(1):end), 'VEL_THRESH', 30, 'ACC_THRESH', 500) + f(1), 2), ...
         tbl.eyeVel(validRows), tbl.FIXATE(validRows), 'uni', 0);
 
-    [pursuitOnset, pursuitLatency] = cellfun(@(u,v,w) detect_pursuitOnset(u, v, w, 'PLOT_TRACES', false), tbl.eyeVel, num2cell(tbl.PURSUIT_TARG_ON), num2cell(tbl.speed), 'uni', 1);
-    tbl.pursuitOnset = pursuitOnset;
-    tbl.pursuitLatency = pursuitLatency;
+    if ismember('PURSUIT_TARG_ON', tbl.Properties.VariableNames)
+        [pursuitOnset, pursuitLatency] = cellfun(@(u,v,w) detect_pursuitOnset(u, v, w, 'PLOT_TRACES', false), tbl.eyeVel, num2cell(tbl.PURSUIT_TARG_ON), num2cell(tbl.speed), 'uni', 1);
+        tbl.pursuitOnset = pursuitOnset;
+        tbl.pursuitLatency = pursuitLatency;
+    end
 
 %---------------------------------------- Ani Block Saccade-Pursuit ----------------------------------------%
 case 'absp'

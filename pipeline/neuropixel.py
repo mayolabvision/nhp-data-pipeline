@@ -14,7 +14,7 @@ warnings.filterwarnings("ignore", category=pd.errors.SettingWithCopyWarning)
 
 from .base import RecordingProfile
 from config import RAW_DATA_PATH
-from .path_utils import get_preprocess_hash, get_motion_hash, get_trim_hash, save_params, get_sorter_hash, get_sparse_hash, load_trim_times, add_trim_times_to_hash
+from .path_utils import print_time, get_preprocess_hash, get_motion_hash, get_trim_hash, save_params, get_sorter_hash, get_sparse_hash, load_trim_times, add_trim_times_to_hash
 from .si_tools import run_motion_correction, save_processed_recording, detect_motion_cutoffs, get_mean_waveforms, get_mean_templates
 from .si_tools import find_missing_extensions, add_extension_arrays_to_metrics, select_sparse_contacts
 from .si_plots import plot_probe_motion, plot_preprocessing_steps, plot_probe_peaks, plot_noise_levels, plot_motion_correction_traces, plot_analyzer_sess, plot_si_units, plot_ks_units
@@ -115,9 +115,9 @@ class NeuropixelProfile(RecordingProfile):
                 print(f"✓ Preprocessed data saved: {self.preprocess_path}")
                 
                 plot_probe_peaks(raw_recording, self)
-                print(f"===== activity peaks on probe plotted =====")
+                print_time("activity peaks on probe plotted")
                 plot_motion_correction_traces(raw_recording, self)    
-                print(f"===== motion-corrected traces plotted =====")
+                print_time("motion-corrected traces plotted")
             
             else:
                 print(f"Preprocessing data without motion correction..........................")
@@ -140,11 +140,11 @@ class NeuropixelProfile(RecordingProfile):
         print(f"Plotting preprocessing steps..........................")
         if not (Path(self.figs_path) / "noise_levels.png").is_file():
             plot_noise_levels(raw_recording, self)
-            print(f"===== distributions of noise_levels plotted =====")
+            print_time("distributions of noise_levels plotted")
         
         if not (Path(self.figs_path) / "preprocessing_steps.png").is_file(): 
             plot_preprocessing_steps(raw_recording, self)
-            print(f"===== traces for preprocessing_steps plotted =====")
+            print_time("traces for preprocessing_steps plotted")
 
         print(f"===================================================================")
         print("~~~~~~~~~~~~~PIPELINE STAGE 1: PREPROCESSING COMPLETE~~~~~~~~~~~~~~~")
@@ -178,7 +178,7 @@ class NeuropixelProfile(RecordingProfile):
             print(f"Estimating probe motion to crop out shaking...........................")
             self._find_trim_times(raw_recording)
             plot_probe_motion(self)
-            print(f"===== probe motion w/ cutoff plotted: {self.figs_path / 'probe_motion_cutoff.png'} =====")
+            print_time(f"probe motion w/ cutoff plotted: {self.figs_path / 'probe_motion_cutoff.png'}")
             
             Fs = raw_recording.get_sampling_frequency()
             crop_recording = raw_recording.frame_slice(start_frame=self.crop_startSec*Fs, end_frame=self.crop_endSec*Fs) 

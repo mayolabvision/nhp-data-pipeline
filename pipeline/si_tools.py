@@ -9,9 +9,10 @@ import math
 from scipy.signal import savgol_filter
 from scipy.ndimage import gaussian_filter1d
 
+from .path_utils import print_time
 from spikeinterface.core import set_global_job_kwargs, BaseRecording
 from spikeinterface.extractors import get_neo_streams, read_spikeglx
-from spikeinterface.preprocessing import apply_preprocessing_pipeline, bandpass_filter, compute_motion, get_motion_parameters_preset
+from spikeinterface.preprocessing import apply_preprocessing_pipeline, bandpass_filter, compute_motion
 from spikeinterface.core.motion import Motion
 from spikeinterface.sortingcomponents.peak_detection import detect_peaks
 from spikeinterface.sortingcomponents.peak_localization import localize_peaks
@@ -39,6 +40,7 @@ def load_or_compute_peaks(preprocess_path, recording, protocol):
         
         np.save(peaks_path, peaks)
         np.save(peak_locs_path, peak_locations)
+        print_time(f"{len(peaks)} peaks found and saved")
 
     return peaks, peak_locations
 
@@ -55,29 +57,16 @@ def detect_motion_cutoffs(recording, self):
         est_kwargs["win_scale_um"] = max_depth
         preset = est_kwargs.pop("method", "medicine")
 
-        # Finding the peaks is the slow part, so use the ones motion correction saved, if any
-        peaks_path = Path(self.preprocess_path).parent / "peaks.npy"
-        peak_locs_path = Path(self.preprocess_path).parent / "peak_locations.npy"
+        # Uses only the shake_trimming settings, separate from motion correction in preprocessing
+        pp_recording = apply_preprocessing_pipeline(recording, self.protocol["shake_trimming"]["preprocessing"])
+        motion = compute_motion(pp_recording,
+                    preset=preset,
+                    detect_kwargs=self.protocol["shake_trimming"].get("detect_kwargs", {}),
+                    localize_peaks_kwargs=self.protocol["shake_trimming"].get("localize_peaks_kwargs", {}),
+                    estimate_motion_kwargs=est_kwargs, **job_kwargs
+                    )
 
-        if peaks_path.is_file() and peak_locs_path.is_file():
-            print(f"Using peaks saved by motion correction: {peaks_path}")
-            est_kwargs = {**get_motion_parameters_preset(preset)["estimate_motion_kwargs"], **est_kwargs}
-            motion = estimate_motion(
-                        recording=recording,
-                        peaks=np.load(peaks_path),
-                        peak_locations=np.load(peak_locs_path),
-                        progress_bar=True,
-                        **est_kwargs)
-        else:
-            print("No saved peaks from motion correction, finding them now")
-            pp_recording = apply_preprocessing_pipeline(recording, self.protocol["shake_trimming"]["preprocessing"])
-            motion = compute_motion(pp_recording,
-                        preset=preset,
-                        detect_kwargs=self.protocol["shake_trimming"].get("detect_kwargs", {}),
-                        localize_peaks_kwargs=self.protocol["shake_trimming"].get("localize_peaks_kwargs", {}),
-                        estimate_motion_kwargs=est_kwargs, **job_kwargs
-                        )
-         
+        print_time("motion estimated")
         np.save(save_path / 'motion.npy', motion.displacement[0])
         np.save(save_path / 'time_bins.npy', motion.temporal_bins_s[0])
         np.save(save_path / 'depth_bins.npy', motion.spatial_bins_um)
@@ -172,6 +161,7 @@ def run_motion_correction(raw_recording, protocol, preprocess_path):
                             peak_locations=peak_locations,
                             **protocol['motion_correction']['estimate_motion_kwargs'])
 
+        print_time("motion estimated")
         np.save(preprocess_path / 'motion.npy', motion_object.displacement)
         np.save(preprocess_path / 'time_bins.npy', motion_object.temporal_bins_s)
         np.save(preprocess_path / 'depth_bins.npy', motion_object.spatial_bins_um)
@@ -182,6 +172,7 @@ def run_motion_correction(raw_recording, protocol, preprocess_path):
                                 motion=motion_object,
                                 recording=pp_recording1)
         np.save(preprocess_path / 'mc_peak_locations.npy', mc_peak_locations)
+        print_time("motion-corrected peak locations saved")
 
     else:
         # Load in estimated motion
@@ -218,6 +209,7 @@ def apply_pp_pipeline(raw_recording, protocol):
 def save_processed_recording(recording, preprocess_path):
     recording = recording.astype(int)
     recording = recording.save(folder=preprocess_path, format='binary', dtype='int16', overwrite=True)
+    print_time("preprocessed recording saved")
     
     return recording
 

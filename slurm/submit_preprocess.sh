@@ -13,6 +13,8 @@
 #SBATCH --mail-user=mayolab@pitt.edu
 #SBATCH --array=0-1
 
+date +"[%H:%M:%S] job started"
+
 # ----- Load environment -----
 module purge
 module load python/ondemand-jupyter-python3.11
@@ -37,7 +39,8 @@ echo "======================================================"
 ##################### RUN SORTING ########################
 
 echo "Running preprocessing pipeline........................"
-$CONDA_PREFIX/bin/python -c "
+date +"[%H:%M:%S] starting python"
+$CONDA_PREFIX/bin/python -u -c "
 from main_pipeline import run_preprocess
 
 run_preprocess(
@@ -49,5 +52,5 @@ run_preprocess(
 echo "======================================================"
 
 #################################################################
-echo "DONE"
+date +"[%H:%M:%S] DONE"
 crc-job-stats
