@@ -22,7 +22,8 @@ global_job_kwargs = dict(n_jobs=int(cpus - 1), chunk_duration='5s', progress_bar
 set_global_job_kwargs(**global_job_kwargs)
 
 def load_or_compute_peaks(preprocess_path, recording, protocol):
-    job_kwargs = dict(chunk_duration="2s", n_jobs=8, progress_bar=True)
+    cpus = int(os.environ.get("SLURM_CPUS_PER_TASK", "8"))
+    job_kwargs = dict(chunk_duration="2s", n_jobs=int(cpus - 1), progress_bar=True)
 
     peaks_path = Path(preprocess_path).parent / "peaks.npy"
     peak_locs_path = Path(preprocess_path).parent / "peak_locations.npy"

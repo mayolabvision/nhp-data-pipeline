@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --nodes=1
-#SBATCH --time=0-23:59:59
+#SBATCH --time=0-04:00:00
 #SBATCH --cluster=smp
 #SBATCH --partition=smp
 #SBATCH --ntasks-per-node=1

@@ -100,9 +100,23 @@ def plot_preprocessing_steps(raw_recording, profile):
     plt.tight_layout(rect=[0.05, 0.05, 1, 0.95])  # leave space for labels
     fig1.savefig(Path(profile.figs_path) / "preprocessing_steps.png", dpi=300, bbox_inches="tight")
 
+def pick_random_peaks(n_peaks, max_peaks=1_000_000):
+    """
+    Indices of up to max_peaks random peaks, in time order. Long recordings have tens of
+    millions of peaks, and drawing every one takes many minutes.
+    """
+    if n_peaks <= max_peaks:
+        return np.arange(n_peaks)
+    return np.sort(np.random.default_rng(0).choice(n_peaks, max_peaks, replace=False))
+
 def plot_probe_peaks(raw_recording, profile):
     peaks = np.load(Path(profile.preprocess_path).parent / "peaks.npy", allow_pickle=True)
     peak_locations = np.load(Path(profile.preprocess_path).parent / "peak_locations.npy", allow_pickle=True)
+
+    # Draw a random subset, with darker points to make up for there being fewer of them
+    idx = pick_random_peaks(len(peaks))
+    x, y = peak_locations['x'][idx], peak_locations['y'][idx]
+    alpha = min(1, 0.002 * len(peaks) / max(len(idx), 1))
 
     fig2, axs = plt.subplots(
         ncols=4, 
@@ -113,15 +127,15 @@ def plot_probe_peaks(raw_recording, profile):
         gridspec_kw={'width_ratios': [1, 1, 1, 0.5]})
 
     sw.plot_probe_map(raw_recording, ax=axs[0,0], with_channel_ids=True)
-    axs[0,0].scatter(peak_locations['x'], peak_locations['y'], color='purple', alpha=0.002)
+    axs[0,0].scatter(x, y, color='purple', alpha=alpha)
     axs[0,0].set_ylim(-100,500)
 
     sw.plot_probe_map(raw_recording, ax=axs[0,1], with_channel_ids=True)
-    axs[0,1].scatter(peak_locations['x'], peak_locations['y'], color='purple', alpha=0.002)
+    axs[0,1].scatter(x, y, color='purple', alpha=alpha)
     axs[0,1].set_ylim(3500,4100)
 
     sw.plot_probe_map(raw_recording, ax=axs[0,2], with_channel_ids=True)
-    axs[0,2].scatter(peak_locations['x'], peak_locations['y'], color='purple', alpha=0.002)
+    axs[0,2].scatter(x, y, color='purple', alpha=alpha)
     axs[0,2].set_ylim(7200,7800)
 
     sw.plot_peak_activity(raw_recording, peaks, ax=axs[0,3])
@@ -167,6 +181,11 @@ def plot_motion_correction_traces(raw_recording, profile):
     peaks = np.load(Path(profile.preprocess_path).parent / "peaks.npy", allow_pickle=True)
     peak_locations = np.load(Path(profile.preprocess_path).parent / "peak_locations.npy", allow_pickle=True)
 
+    # medicine draws 1 in 30 peaks by default. Keep that, but never draw more than 1 million
+    idx = pick_random_peaks(len(peaks), max_peaks=min(1_000_000, len(peaks) // 30))
+    peaks = peaks[idx]
+    peak_locations = peak_locations[idx]
+
     #motion_object = Motion(
     #    displacement=[motion[0]],
     #    temporal_bins_s=[time_bins[0]],
@@ -180,7 +199,8 @@ def plot_motion_correction_traces(raw_recording, profile):
                            peak_amplitudes = peaks['amplitude'], 
                            time_bins = time_bins[0], 
                            depth_bins = depth_bins, 
-                           motion = motion[0])
+                           motion = motion[0],
+                           stride = 1)  # peaks are already a random subset
 
     fig4.suptitle(f"{profile.session} --- {profile.metadata['probe_label'][profile.probe_id]}", fontsize=18, y=0.98)
     fig4.text(0.5, 0.93, f"{profile.metadata['hardware_config'][profile.probe_id]}, {profile.metadata['probe_config'][profile.probe_id]}: depth = {profile.metadata['probe_depth_mm'][profile.probe_id]}mm, grid hole = {profile.metadata['probe_gridHole'][profile.probe_id]}", ha='center', fontsize=12)
