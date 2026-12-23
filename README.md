@@ -46,7 +46,7 @@ Sorting and postprocessing then use those times. Changing them gives a new outpu
 ### 3. Spike Sorting — `slurm/submit_sorting.sh`
 Makes the full preprocessed recording (preprocessing steps, motion correction, trimmed end) in `temp_recording/`, then runs **Kilosort 4** (via SpikeInterface) on it. GPU-accelerated. Supports per-probe parallelism via SLURM array jobs.
 
-> Runs on: **GPU cluster, A100 partition** (2 GPUs, 32 CPUs, 200 GB)
+> Runs on: **GPU cluster, rtx6k partition** (1 GPU, 16 CPUs, 200 GB)
 
 ### 4. Postprocessing — `slurm/submit_postprocess.sh`
 Builds a SpikeInterface `SortingAnalyzer` from the sorting output. Computes waveforms, templates, principal components, correlograms, and unit quality metrics. Saves a protocol-to-hash mapping for downstream tracking.

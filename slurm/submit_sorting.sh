@@ -1,11 +1,11 @@
 #!/bin/bash -l
 #SBATCH --nodes=1
 #SBATCH --time=0-23:59:59
-#SBATCH --gres=gpu:2
+#SBATCH --gres=gpu:1
 #SBATCH --cluster=gpu
-#SBATCH --partition=a100_nvlink
+#SBATCH --partition=rtx6k
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=32
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=200G
 #SBATCH --job-name=sorting
 #SBATCH --error=/ix1/pmayo/outfiles/out_%A_%a.out
