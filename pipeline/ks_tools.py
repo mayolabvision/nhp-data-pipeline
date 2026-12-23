@@ -27,6 +27,11 @@ def convert_npy_to_mat(directory):
                 data = np.load(npy_path, allow_pickle=True)
                 var_name = file.replace('.npy', '')
 
+                if data.dtype.names:
+                    # e.g. x and y of each peak. Save one struct with a full column per field,
+                    # because one struct per peak takes over 10 minutes for millions of peaks.
+                    data = {name: data[name] for name in data.dtype.names}
+
                 try:
                     savemat(mat_path, {var_name: data})
                     print(f"Converted: {file} -> {os.path.basename(mat_path)}")
