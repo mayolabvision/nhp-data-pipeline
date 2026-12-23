@@ -80,6 +80,10 @@ class RecordingProfile(ABC):
         """Calculate quality metrics from sorting_analyzer."""
         pass
     
+    def cleanup(self):
+        """Delete temporary files. Only Neuropixel sessions make any."""
+        print("No temporary files to delete for this probe type")
+
     @abstractmethod
     def post_widgets(self, job_id=0, n_chunks=1):
         """Plotting post-pipeline plots with widgets."""

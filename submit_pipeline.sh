@@ -5,7 +5,8 @@
 #   bash submit_pipeline.sh <STAGE> <SESSION> <PROTOCOL>
 #   bash submit_pipeline.sh preprocess kendra_scrappy_0136a_g0 np-ks4
 #
-# STAGE: preprocess, trimming, sorting, postprocess or widgets.
+# STAGE: preprocess, trimming, sorting, postprocess, widgets or cleanup.
+# cleanup deletes the temporary preprocessed recording, so run it last.
 # The SLURM script for each stage is in slurm/.
 # (matlabTbl handles all probes in one job, so submit that one directly:
 #   sbatch slurm/submit_matlabTbl.sh <SESSION> <PROTOCOL>)
@@ -15,8 +16,8 @@ SESSION="$2"
 PROTOCOL="$3"
 
 case "$STAGE" in
-    preprocess|trimming|sorting|postprocess|widgets) ;;
-    *) echo "STAGE must be preprocess, trimming, sorting, postprocess or widgets (got '$STAGE')"; exit 1 ;;
+    preprocess|trimming|sorting|postprocess|widgets|cleanup) ;;
+    *) echo "STAGE must be preprocess, trimming, sorting, postprocess, widgets or cleanup (got '$STAGE')"; exit 1 ;;
 esac
 if [ -z "$SESSION" ] || [ -z "$PROTOCOL" ]; then
     echo "Usage: bash submit_pipeline.sh <STAGE> <SESSION> <PROTOCOL>"

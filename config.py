@@ -11,3 +11,7 @@ CATGT_PATH="/ix1/pmayo/packages/CatGT-linux"
 
 # Central config for data path
 RAW_DATA_PATH = Path("/ix1/pmayo/lab_NHPdata")
+
+# Neuropixel processing files (motion, trimming, sorting, postprocessing). Raw data, tables and
+# figs stay in RAW_DATA_PATH.
+PROCESSED_DATA_PATH = Path("/vast/pmayo/lab_NHPdata")

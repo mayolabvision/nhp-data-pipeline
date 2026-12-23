@@ -2,6 +2,8 @@
 import os
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
+import copy
+import json
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -137,6 +139,7 @@ def find_motion_window(time_bins, motion,
     return end_time - padding_sec
  
 def run_motion_correction(raw_recording, protocol, preprocess_path):
+    """Estimate the motion and save it. get_preprocessed_recording is what applies it."""
     os.makedirs(preprocess_path, exist_ok=True)
     
     if not (preprocess_path / 'motion.npy').exists():
@@ -174,30 +177,47 @@ def run_motion_correction(raw_recording, protocol, preprocess_path):
         np.save(preprocess_path / 'mc_peak_locations.npy', mc_peak_locations)
         print_time("motion-corrected peak locations saved")
 
-    else:
-        # Load in estimated motion
-        motion = np.load(preprocess_path / 'motion.npy')
-        time_bins = np.load(preprocess_path / 'time_bins.npy')
-        depth_bins = np.load(preprocess_path / 'depth_bins.npy')
-        
-        motion_object = Motion(
-            displacement=[motion[0]],
-            temporal_bins_s=[time_bins[0]],
-            spatial_bins_um=depth_bins,
-        )
+def get_preprocessed_recording(raw_recording, protocol, preprocess_path):
+    """
+    The recording with the protocol's preprocessing steps, and motion correction if it has any.
+    Nothing is computed until the recording is saved or read.
+    """
+    steps = copy.deepcopy(protocol["preprocessing"])
 
+    # Finding bad channels uses random pieces of the recording, so save the answer. Otherwise
+    # making the recording again could remove different channels.
+    bad_channels_path = Path(preprocess_path).parent.parent / "bad_channels.json"
+    finds_bad_channels = "detect_and_remove_bad_channels" in steps
+    if finds_bad_channels and bad_channels_path.is_file():
+        with open(bad_channels_path) as f:
+            steps["detect_and_remove_bad_channels"]["bad_channel_ids"] = json.load(f)
 
-    # Preprocessing recording
-    pp_recording = apply_preprocessing_pipeline(raw_recording, protocol["preprocessing"])
+    pp_recording = apply_preprocessing_pipeline(raw_recording, steps)
+
+    if finds_bad_channels and not bad_channels_path.is_file():
+        bad_channels = np.setdiff1d(raw_recording.channel_ids, pp_recording.channel_ids).tolist()
+        print(f"Bad channels removed: {bad_channels}")
+        with open(bad_channels_path, "w") as f:
+            json.dump(bad_channels, f)
+
+    if not protocol.get("motion_correction"):
+        return pp_recording
+
+    motion = np.load(preprocess_path / 'motion.npy')
+    time_bins = np.load(preprocess_path / 'time_bins.npy')
+    depth_bins = np.load(preprocess_path / 'depth_bins.npy')
+    motion_object = Motion(
+        displacement=[motion[0]],
+        temporal_bins_s=[time_bins[0]],
+        spatial_bins_um=depth_bins,
+    )
 
     # Use interpolation to correct for estimated motion
-    mc_recording = InterpolateMotionRecording(
-        pp_recording.astype(float), 
+    return InterpolateMotionRecording(
+        pp_recording.astype(float),
         motion_object,
         **protocol['motion_correction']['interpolate_motion_kwargs']
     )
-    
-    return mc_recording
 
 
 def apply_pp_pipeline(raw_recording, protocol):

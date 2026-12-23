@@ -21,6 +21,8 @@ function PROCESS_RECORDING(session_name,varargin)
 % NAME-VALUE PARAMETERS (all optional; see defaults below)
 %   RAW_DATA_PATH  : root folder containing raw session data
 %   OUT_DATA_PATH  : root folder where processed output gets saved
+%   PROC_DATA_PATH : root folder with the neuropixel sorting outputs (default
+%                    RAW_DATA_PATH)
 %   NEVUTIL_PATH   : path to the nevutils toolbox (ripple nev/ns5 reading)
 %   NASNET_PATH    : path to nasnet spike-sorting networks (plexon/FHC only)
 %   HELPERS_PATH   : path to shared helper functions (behavior parsing, etc.)
@@ -59,6 +61,7 @@ p = inputParser;
 addRequired(p, 'session_name', @ischar);
 addParameter(p, 'RAW_DATA_PATH', defaultRAW_PATH, @ischar); 
 addParameter(p, 'OUT_DATA_PATH', defaultOUT_PATH, @ischar); 
+addParameter(p, 'PROC_DATA_PATH', '', @ischar); 
 addParameter(p, 'NEVUTIL_PATH', defaultNEV_PATH, @ischar);
 addParameter(p, 'NASNET_PATH', [], @ischar); % only used for plex or FHC
 addParameter(p, 'HELPERS_PATH', defaultHELP_PATH, @ischar);
@@ -70,6 +73,8 @@ addParameter(p, 'INCLUDE_ITI', false, @islogical);
 parse(p, session_name, varargin{:});
 RAW_PATH       =  p.Results.RAW_DATA_PATH;
 OUT_PATH       =  p.Results.OUT_DATA_PATH;
+PROC_PATH      =  p.Results.PROC_DATA_PATH;
+if isempty(PROC_PATH), PROC_PATH = RAW_PATH; end
 NEV_PATH       =  p.Results.NEVUTIL_PATH;
 NET_PATH       =  p.Results.NASNET_PATH;
 HELPERS_PATH   =  p.Results.HELPERS_PATH;
@@ -314,7 +319,13 @@ for nevnum = 1:length(nevnames) % loop through nev files, in chronological order
         spike_times = cell(numel(metadata.probe_type),1);
         for probe = 1:numel(metadata.probe_type)
 
-            si_path = fullfile(RAW_PATH, session_name, [session_name, '_', metadata.hardware_config{probe}], 'sorting', SORTER_HASH);
+            % Neuropixel sorting is in PROC_PATH, plexon sorting is next to the raw data
+            if isequal(metadata.probe_type{probe},'neuropixel')
+                sort_root = PROC_PATH;
+            else
+                sort_root = RAW_PATH;
+            end
+            si_path = fullfile(sort_root, session_name, [session_name, '_', metadata.hardware_config{probe}], 'sorting', SORTER_HASH);
             %si_path = fullfile(OUT_PATH, session_name, [session_name, '_', metadata.hardware_config{probe}], 'sorting', SORTER_HASH);
 
             if isequal(metadata.probe_type{probe},'plexon')

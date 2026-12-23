@@ -60,6 +60,9 @@ def run_shakeTrimming(session, probe_id=0, protocol=None):
     return profile
 
 def run_sorting(session, probe_id=0, protocol=None):
+    print_time("packages imported")
+    use_all_cores_in_workers()
+
     profile_cls = get_recording_profile(session, probe_id)
     profile = profile_cls(session, probe_id, Path(PROTOCOLS_PATH) / protocol)
 
@@ -95,7 +98,8 @@ def run_postprocess(session, probe_id=0, protocol=None):
     return profile
 
 def run_widgets(session, probe_id=0, protocol=None, job_id=0, n_chunks=1):
-    
+    use_all_cores_in_workers()
+
     profile_cls = get_recording_profile(session, probe_id)
     profile = profile_cls(session, probe_id, Path(PROTOCOLS_PATH) / protocol)
 
@@ -105,6 +109,18 @@ def run_widgets(session, probe_id=0, protocol=None, job_id=0, n_chunks=1):
     
     profile.post_widgets(job_id=job_id, n_chunks=n_chunks)
     print(f"-------------- ✓ Plotting widgets --------------")
+
+    return profile
+
+
+def run_cleanup(session, probe_id=0, protocol=None):
+    profile_cls = get_recording_profile(session, probe_id)
+    profile = profile_cls(session, probe_id, Path(PROTOCOLS_PATH) / protocol)
+
+    profile.load_metadata()
+    profile.load_protocol()
+    profile.prep_session_data()
+    profile.cleanup()
 
     return profile
 

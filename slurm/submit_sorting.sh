@@ -5,7 +5,8 @@
 #SBATCH --cluster=gpu
 #SBATCH --partition=a100_nvlink
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=12
+#SBATCH --cpus-per-task=32
+#SBATCH --mem=200G
 #SBATCH --job-name=sorting
 #SBATCH --error=/ix1/pmayo/outfiles/out_%A_%a.out
 #SBATCH --output=/ix1/pmayo/outfiles/out_%A_%a.out
@@ -37,7 +38,8 @@ echo "======================================================"
 ####################### RUN SI Sorting ##########################
 
 echo "Running spike sorting pipeline........................"
-$CONDA_PREFIX/bin/python -c "
+date +"[%H:%M:%S] starting python"
+$CONDA_PREFIX/bin/python -u -c "
 from main_pipeline import run_sorting
 
 run_sorting(

@@ -13,9 +13,9 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 warnings.filterwarnings("ignore", category=pd.errors.SettingWithCopyWarning)
 
 from .base import RecordingProfile
-from config import RAW_DATA_PATH
+from config import RAW_DATA_PATH, PROCESSED_DATA_PATH
 from .path_utils import print_time, get_preprocess_hash, get_motion_hash, get_trim_hash, save_params, get_sorter_hash, get_sparse_hash, load_trim_times, add_trim_times_to_hash
-from .si_tools import run_motion_correction, save_processed_recording, detect_motion_cutoffs, get_mean_waveforms, get_mean_templates
+from .si_tools import run_motion_correction, get_preprocessed_recording, save_processed_recording, detect_motion_cutoffs, get_mean_waveforms, get_mean_templates
 from .si_tools import find_missing_extensions, add_extension_arrays_to_metrics, select_sparse_contacts
 from .si_plots import plot_probe_motion, plot_preprocessing_steps, plot_probe_peaks, plot_noise_levels, plot_motion_correction_traces, plot_analyzer_sess, plot_si_units, plot_ks_units
 from .ks_tools import convert_npy_to_mat, get_best_channels
@@ -36,6 +36,9 @@ class NeuropixelProfile(RecordingProfile):
     def prep_session_data(self):
         self.data_path = Path(RAW_DATA_PATH) / self.session / f"{self.session}_{self.metadata['hardware_config'][self.probe_id]}"
         
+        # Everything the pipeline makes goes here, except the tables and figs
+        self.out_path = Path(PROCESSED_DATA_PATH) / self.session / self.data_path.name
+
         # "sparse" only affects the sorting step onward (channels are dropped right
         # before sorting to emulate a sparser probe), so it has no bearing on the
         # preprocessing hash: preprocessing is shared between sparse and non-sparse runs.
@@ -45,7 +48,7 @@ class NeuropixelProfile(RecordingProfile):
         self.preprocess_hash = get_preprocess_hash(self.protocol["preprocessing"])
 
         self.pp_hash, self.motion_hash, self.pp_params, self.motion_params = get_motion_hash(self.protocol['motion_correction'])
-        self.preprocess_path = self.data_path / "preprocess" / self.preprocess_hash / self.pp_hash / self.motion_hash
+        self.preprocess_path = self.out_path / "preprocess" / self.preprocess_hash / self.pp_hash / self.motion_hash
         save_params(self.preprocess_path.parent.parent / "params.json", self.protocol['preprocessing'])
         save_params(self.preprocess_path.parent / "params.json", self.pp_params)
        
@@ -53,7 +56,7 @@ class NeuropixelProfile(RecordingProfile):
         if self.protocol.get('shake_trimming'):
             ppShake_hash, moShake_hash, self.trim_hash, self.shake_params = get_trim_hash(self.protocol['shake_trimming'])    
             self.shake_hash = (ppShake_hash + moShake_hash)    
-            self.shake_path = self.data_path / "shake_trimming" / self.shake_hash
+            self.shake_path = self.out_path / "shake_trimming" / self.shake_hash
             save_params(self.shake_path / "params.json", self.shake_params)
 
             # Start/end times typed in by hand (optional)
@@ -67,7 +70,10 @@ class NeuropixelProfile(RecordingProfile):
         self.sorter_hash, self.sorter_params, _ = get_sorter_hash(self.protocol['sorting'])
 
         self.full_hash = "-".join([self.preprocess_hash, self.pp_hash, self.motion_hash, self.shake_hash, self.trim_hash, self.sparse_hash, self.sorter_hash])
-        self.sorter_path = self.data_path / "sorting" / self.full_hash
+        self.sorter_path = self.out_path / "sorting" / self.full_hash
+
+        # Full preprocessed recording: made for sorting, deleted by the cleanup stage
+        self.temp_path = self.out_path / "temp_recording" / self.full_hash
 
         # Get only the part after "sorting"
         short_sorter_path = str(self.sorter_path).split("sorting", 1)[1].lstrip("/\\")
@@ -102,28 +108,21 @@ class NeuropixelProfile(RecordingProfile):
         if not (self.preprocess_path / 'params.json').is_file():
             os.makedirs(self.preprocess_path, exist_ok=True)
 
-            print(f"Applying preprocessing pipeline to raw data..........................")
-            #split_recording = raw_recording.split_by("group")
-           
-            pp_recording = apply_preprocessing_pipeline(raw_recording, self.protocol["preprocessing"])
-            #pp_recording = aggregate_channels(pp_recording)
-
+            # The full preprocessed recording is not saved here. Sorting makes it.
             if self.protocol.get('motion_correction'):
-                print(f"Preprocessing data with motion correction.............................")
-                mc_recording = run_motion_correction(raw_recording, self.protocol, self.preprocess_path)
-                save_processed_recording(mc_recording, self.preprocess_path / 'output')
-                print(f"✓ Preprocessed data saved: {self.preprocess_path}")
-                
+                print(f"Estimating motion for motion correction.............................")
+                run_motion_correction(raw_recording, self.protocol, self.preprocess_path)
+                print(f"✓ Motion saved: {self.preprocess_path}")
+
                 plot_probe_peaks(raw_recording, self)
                 print_time("activity peaks on probe plotted")
                 plot_motion_correction_traces(raw_recording, self)    
                 print_time("motion-corrected traces plotted")
             
-            else:
-                print(f"Preprocessing data without motion correction..........................")
-                save_processed_recording(pp_recording, self.preprocess_path / 'output')
-                print(f"✓ Preprocessed data saved: {self.preprocess_path}")
-                                    
+            # Finds and saves the bad channels
+            get_preprocessed_recording(raw_recording, self.protocol, self.preprocess_path)
+            print_time("bad channels saved")
+
             save_params(self.preprocess_path / "params.json", self.motion_params)
             convert_npy_to_mat(self.preprocess_path)
             
@@ -133,7 +132,7 @@ class NeuropixelProfile(RecordingProfile):
 
         else:
             print(f"===================================================================")
-            print("Preprocessed data already exists, skipping this step")
+            print("Preprocessing already done, skipping this step")
             print(f"===================================================================")
         
         
@@ -217,19 +216,62 @@ class NeuropixelProfile(RecordingProfile):
             recording = recording.remove_channels(remove_ids)
         return recording
 
+    def _load_preprocessed(self):
+        """
+        Load the full preprocessed recording that sorting, postprocessing and the cluster plots
+        use, making it first if it isn't there. It stops at the trimmed end, but always starts
+        at 0 so that spike times count from the start of the raw recording.
+        """
+        raw_recording = read_spikeglx(self.data_path, stream_name=f'imec{self.probe_id}.ap', load_sync_channel=False)
+        if self.protocol.get('shake_trimming') and self.crop_endSec is None:
+            self._find_trim_times(raw_recording)
+
+        if not (self.temp_path / 'params.json').is_file():
+            if not (self.preprocess_path / 'params.json').is_file():
+                raise RuntimeError(f"Run the preprocess stage first (nothing finished in {self.preprocess_path})")
+
+            print(f"Making the preprocessed recording......................")
+            recording = get_preprocessed_recording(raw_recording, self.protocol, self.preprocess_path)
+            recording = self._drop_sparse_channels(recording)
+            if self.crop_endSec is not None:
+                recording = recording.frame_slice(start_frame=0, end_frame=self.crop_endSec*recording.get_sampling_frequency())
+
+            save_processed_recording(recording, self.temp_path / 'output')
+            save_params(self.temp_path / 'params.json', self.protocol)
+            print(f"✓ Temporary preprocessed recording saved: {self.temp_path}")
+
+        return load(self.temp_path / 'output')
+
+    def cleanup(self):
+        """Delete the temporary preprocessed recording. Everything else is kept."""
+        if not self.temp_path.is_dir():
+            print(f"No temporary recording to delete: {self.temp_path}")
+            return
+
+        if not (self.metrics_path / "cluster_metrics.csv").is_file():
+            raise RuntimeError("Postprocessing hasn't finished for this session and protocol, so nothing was deleted")
+
+        shutil.rmtree(self.temp_path)
+        print(f"✓ Deleted temporary recording: {self.temp_path}")
+
     def spike_sorting(self):
         # Temporary deleting of sorting results to make changes
         #if self.sorter_path.exists():
         #    shutil.rmtree(self.sorter_path)
 
+        if (self.sorter_path / 'params.json').is_file():
+            print("Sorted outputs already exist, skipping spike sorting")
+            # Use the sorting settings that were worked out from the probe when it was sorted
+            with open(self.sorter_path / 'params.json') as f:
+                self.protocol['sorting'] = json.load(f)['sorting']
+            save_params(self.figs_path / "params.json", self.protocol)
+            return
+
         print(f"Loading in preprocessed recording......................")
-        recording = load(self.preprocess_path / 'output')
-        recording = self._drop_sparse_channels(recording)
+        recording = self._load_preprocessed()
         _, _, custom_sorter_params = get_sorter_hash(self.protocol['sorting'])
         
         if self.protocol.get('shake_trimming'):
-            print(f"Finding time to trim recording due to excessive motion.......................")
-            self._find_trim_times(recording)
             custom_sorter_params['tmax'] = self.crop_endSec
             if self.crop_startSec > 0:
                 custom_sorter_params['tmin'] = self.crop_startSec
@@ -289,32 +331,29 @@ class NeuropixelProfile(RecordingProfile):
             
         save_params(self.figs_path / "params.json", self.protocol)
        
-        if not (self.sorter_path / 'params.json').is_file():
-                
-            sorting = run_sorter(recording=recording, folder=self.sorter_path, 
-                                 verbose=True, save_preprocessed_copy=False, docker_image=False,
-                                 clear_cache=True, remove_existing_folder=True, **custom_sorter_params)
-            
-            save_params(self.sorter_path / "params.json", 
-                            self.protocol)
-            
-            convert_npy_to_mat(self.sorter_path / 'sorter_output')
-            print(f"✓ Spike sorting outputs saved: {self.sorter_path}")
-        
-        else:
-            print("Sorted outputs already exist, skipping spike sorting")
-        
+        sorting = run_sorter(recording=recording, folder=self.sorter_path, 
+                             verbose=True, save_preprocessed_copy=False, docker_image=False,
+                             clear_cache=True, remove_existing_folder=True, **custom_sorter_params)
+        print_time("sorting finished")
+
+        save_params(self.sorter_path / "params.json", self.protocol)
+
+        convert_npy_to_mat(self.sorter_path / 'sorter_output')
+        print(f"✓ Spike sorting outputs saved: {self.sorter_path}")
+
         print(f"===================================================================")
         print("~~~~~~~~~~~~~~PIPELINE STAGE 3: SPIKE SORTING COMPLETE~~~~~~~~~~~~~~")
         print(f"===================================================================")
 
     def postprocessing(self):
         if self.protocol.get('postprocessing'):
+            if (self.analyzer_path / "extensions").is_dir() and not find_missing_extensions(self.analyzer_path / "extensions", self.protocol["postprocessing"]):
+                print("all postprocessing extensions have already been ran")
+                return
+
             print(f"Loading in preprocessed recording......................")
-            recording = load(self.preprocess_path / 'output')
-            recording = self._drop_sparse_channels(recording)
+            recording = self._load_preprocessed()
             if self.protocol.get('shake_trimming'):
-                self._find_trim_times(recording)
                 Fs = recording.get_sampling_frequency()
                 recording = recording.frame_slice(start_frame=self.crop_startSec*Fs, end_frame=self.crop_endSec*Fs)
 
@@ -434,9 +473,8 @@ class NeuropixelProfile(RecordingProfile):
 
         os.makedirs(Path(self.figs_path) / "clusters", exist_ok=True)
 
-        if self.protocol.get('shake_trimming'):
-            start, _ = self.trim_times.get(self.metadata['hardware_config'][self.probe_id], [None, None])
-            self.crop_startSec = 0 if start is None else start
+        # The Kilosort plots read spikes from the preprocessed recording
+        self._load_preprocessed()
         
         # ---- Chunking logic ----
         n_rows = len(metrics)
