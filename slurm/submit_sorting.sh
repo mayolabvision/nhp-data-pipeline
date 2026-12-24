@@ -3,7 +3,7 @@
 #SBATCH --time=0-23:59:59
 #SBATCH --gres=gpu:1
 #SBATCH --cluster=gpu
-#SBATCH --partition=rtx6k
+#SBATCH --partition=a100
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=200G
