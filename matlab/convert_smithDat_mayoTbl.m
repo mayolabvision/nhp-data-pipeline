@@ -177,6 +177,7 @@ function tbl = convert_smithDat_mayoTbl(dat,dat_iti,varargin)
 
     [~, idx] = sort(tbl.time_sec(:,1));
     tbl = tbl(idx,:);
+    tbl1 = tbl1(idx,:); % keep the same order, so spikes added below match their trial
 
     %tbl.ns5_samps = tbl1.ns5_samps;
 

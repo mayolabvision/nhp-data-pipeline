@@ -113,18 +113,6 @@ def run_widgets(session, probe_id=0, protocol=None, job_id=0, n_chunks=1):
     return profile
 
 
-def run_cleanup(session, probe_id=0, protocol=None):
-    profile_cls = get_recording_profile(session, probe_id)
-    profile = profile_cls(session, probe_id, Path(PROTOCOLS_PATH) / protocol)
-
-    profile.load_metadata()
-    profile.load_protocol()
-    profile.prep_session_data()
-    profile.cleanup()
-
-    return profile
-
-
 def profile_to_mat(session, protocol=None):
     profile_cls = get_recording_profile(session, 0)
     profile = profile_cls(session, 0, Path(PROTOCOLS_PATH) / protocol)

@@ -24,7 +24,7 @@ Each stage is submitted as a separate SLURM job, allowing flexible resource allo
 ### 1. Preprocessing — `slurm/submit_preprocess.sh`
 Loads raw data for a given session and probe, converts Ripple files to binary if needed, and applies a preprocessing chain via [SpikeInterface](https://spikeinterface.readthedocs.io/en/latest/). Steps include bandpass filtering, common-median referencing, and motion correction. Outputs are saved under a hash derived from the preprocessing parameters.
 
-For Neuropixels, this stage only finds and saves the bad channels and (if the protocol has motion correction) the spikes and motion trace. The full preprocessed recording is made later, by the sorting stage.
+For Neuropixels, this stage saves the bad channels, the spikes and motion trace (if the protocol has motion correction), and the full preprocessed recording. Sorting, postprocessing and the cluster plots read that recording. It is about as big as the raw data and is not deleted automatically.
 
 > Runs on: **SMP cluster, smp partition** (32 CPUs, 200 GB)
 
@@ -44,7 +44,7 @@ Sorting and postprocessing then use those times. Changing them gives a new outpu
 > Runs on: **SMP cluster, smp partition** (32 CPUs, 200 GB)
 
 ### 3. Spike Sorting — `slurm/submit_sorting.sh`
-Makes the full preprocessed recording (preprocessing steps, motion correction, trimmed end) in `temp_recording/`, then runs **Kilosort 4** (via SpikeInterface) on it. GPU-accelerated. Supports per-probe parallelism via SLURM array jobs.
+Runs **Kilosort 4** (via SpikeInterface) on the recording saved by preprocessing, between the trimmed start and end. GPU-accelerated. Supports per-probe parallelism via SLURM array jobs.
 
 > Runs on: **GPU cluster, rtx6k partition** (1 GPU, 16 CPUs, 200 GB)
 
@@ -55,9 +55,6 @@ Builds a SpikeInterface `SortingAnalyzer` from the sorting output. Computes wave
 
 ### 5. Visualization — `slurm/submit_widgets.sh` / `slurm/submit_plots.sh`
 Generates summary figures and SpikeInterface widgets for quality review, including probe motion traces, noise levels, preprocessing steps, and per-unit plots.
-
-### Cleanup — `slurm/submit_cleanup.sh`
-Deletes the temporary preprocessed recording of a session and protocol, once postprocessing has finished. Run it after the cluster plots, which also read that file. If the file is needed again later, the stage that needs it makes it again with the same bad channels and motion.
 
 ### 6. MATLAB Table Compilation — `slurm/submit_matlabTbl.sh`
 Final stage. Runs `PROCESS_RECORDING.m` to parse sorting output and behavior data into a unified `.mat` table per session. Handles spike time binning, event alignment, LFP extraction, sync pulse matching (Ripple ↔ Neuropixel), and task-specific formatting.
@@ -184,9 +181,6 @@ bash submit_pipeline.sh postprocess <SESSION> <PROTOCOL>
 
 # 4. Compile MATLAB table (one job for all probes)
 sbatch slurm/submit_matlabTbl.sh <SESSION> <PROTOCOL>
-
-# 5. Last: delete the temporary preprocessed recording
-bash submit_pipeline.sh cleanup <SESSION> <PROTOCOL>
 ```
 
 The SLURM settings for each stage (cores, GPUs, time) are in its script in `slurm/`.

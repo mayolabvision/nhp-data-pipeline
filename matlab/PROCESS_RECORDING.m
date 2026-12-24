@@ -38,6 +38,11 @@ function PROCESS_RECORDING(session_name,varargin)
 %   Nothing is returned; a struct S (one field per task type, containing
 %   unified trial tables/metadata) is saved as a .mat file under
 %   OUT_DATA_PATH/session_name/tables/.
+%   FHC fields start with the unit's letter: S.b_mdir2 is unit 2's second mdir
+%   file. Files with no unit (behavior only) have no letter: S.mdir1.
+%   To get the spikes of cluster k (FHC):
+%       c = S.sorting.clusters(k,:);
+%       for f = c.fields{1}, spikes = S.(f{1}).tbl.spiketimes_1(:, c.spike_col); end
 %
 % WORKFLOW OVERVIEW
 %   1. Parse inputs and set up paths.
@@ -132,7 +137,7 @@ rip_time_start = 0; goodFlag = true; taskTypes = cell(1,length(nevnames));
 prev_tempdata = struct([]);
 for nevnum = 1:length(nevnames) % loop through nev files, in chronological order
     nevpath = nevpaths{nevnum};
-    % this_task = tasks{nevnum};
+    unit_prefix = ''; % FHC only: unit letter that starts the field name, e.g. 'a_' in S.a_mdir1
 
     fprintf('\n---- generating nev_out for %s ----\n', nevnames{nevnum});
 
@@ -245,7 +250,18 @@ for nevnum = 1:length(nevnames) % loop through nev files, in chronological order
     elseif ismember('fhc',metadata.probe_type)
         addpath(genpath(NET_PATH));
 
-        [nev, out_ns5, ~] = extract_nevout(nevpath, 'SPIKE_SORT', true, 'netFolder', fullfile(NET_PATH,'networks'));
+        % Unit recorded in this file, from its name; empty = behavior only (no neuron)
+        [~, fname, ~] = fileparts(nevpath);   % e.g. 'kendra_scrappy_0066a_mdir1'
+        if nevnum==1, fhc_depths = metadata.probe_depth_mm; end
+        [unitNum, unitDepth, fhc_depths] = parse_fhc_unit(fname, fhc_depths);
+        if isempty(unitNum)
+            fprintf('No unit letter or number in %s: treating it as behavior only\n', fname);
+            [nev, out_ns5, ~] = extract_nevout(nevpath);
+        else
+            fprintf('%s: unit %d, depth %g mm\n', fname, unitNum, unitDepth);
+            unit_prefix = fhc_unit_prefix(unitNum);
+            [nev, out_ns5, ~] = extract_nevout(nevpath, 'SPIKE_SORT', true, 'KEEP_SORT_CODES', true, 'netFolder', fullfile(NET_PATH,'networks'));
+        end
 
         % Hardware config encodes electrode group + channel (e.g. 'elecA_12');
         % map that to an absolute neural channel index
@@ -254,10 +270,14 @@ for nevnum = 1:length(nevnames) % loop through nev files, in chronological order
         this_hw = parts{1};
         this_chan = str2double(parts{2});
         neural_chan = electrode_group_offset(this_hw) + this_chan;
+        if isempty(unitNum), neural_chan = []; end
 
         [dat, dat_iti, ~, tempdata, chans] = format_datTrials(nev, out_ns5, 'PREV_TEMPDATA', prev_tempdata, ...
                                               'NEURAL_CHANNELS', neural_chan, 'EYE_CHAN_LABELS', eye_chan_labels, ...
                                               'DIODE_CHAN_LABEL', diode_chan_label, 'PUPIL_CHAN_LABEL', pupil_chan_label);
+        
+        prev_tempdata = tempdata;
+
         probe = 1;
         if nevnum==1
             sorting.probe_index = probe;
@@ -265,19 +285,16 @@ for nevnum = 1:length(nevnames) % loop through nev files, in chronological order
             chans_tbl_all = [];
         end
 
-        chans_tbl = build_fhc_clusters_row(this_task, chans, metadata, probe);
-        chans_tbl_all = [chans_tbl_all; chans_tbl];
- 
+        if ~isempty(unitNum)
+            chans_tbl = build_fhc_clusters_row(unitNum, unitDepth, chans, metadata, probe);
+            chans_tbl_all = [chans_tbl_all; chans_tbl];
+        end
  
         % On the last file, deduplicate and finalize the accumulated
         % per-unit cluster metadata table into S1.sorting.clusters
-        if nevnum==length(nevnames)
+        if nevnum==length(nevnames) && ~isempty(chans_tbl_all)
             S1.sorting.clusters = finalize_fhc_clusters_table(chans_tbl_all);
         end
-
-        prev_tempdata = tempdata;
-        [~, fname, ~] = fileparts(nevpath);   % 'kendra_scrappy_0066a_mdir1'
-        this_task = erase(fname, session_name); % 'a_mdir1'
 
         tbl = convert_smithDat_mayoTbl(dat, dat_iti, 'HELPERS_PATH', HELPERS_PATH, 'INCLUDE_ITI', INCLUDE_ITI);
         tbl = removevars(tbl, 'time_sec');
@@ -300,8 +317,8 @@ for nevnum = 1:length(nevnames) % loop through nev files, in chronological order
     % Extras/changes based on xmlName
     if ~isempty(tbl)
         [tbl,this_task] = handle_taskSpecifics(tbl);
-        taskTypes{nevnum} = this_task;
-        this_task = uniqueTaskFieldName(S1, this_task);
+        taskTypes{nevnum} = strrep(this_task, '-', '_'); % as in the field name, e.g. 'mdir_fstm'
+        this_task = uniqueTaskFieldName(S1, [unit_prefix, this_task]);
     end
 
     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -412,6 +429,11 @@ for nevnum = 1:length(nevnames) % loop through nev files, in chronological order
         % merged_struct = merge_taskParams(tbl);
         S1.(this_task).params = dat(1).params.block;
     end
+    S1.(this_task).file_name = nevnames{nevnum};
+    if ~isempty(unit_prefix)
+        S1.(this_task).unit_id = unitNum; % matches unit_id in S.sorting.clusters
+        S1.(this_task).unit_depth_mm = unitDepth;
+    end
     S1.(this_task).hdr = out_ns5.hdr;
 
     S1.(this_task).dat = dat;
@@ -435,6 +457,9 @@ end
 %   <session>-nasnet.mat             when NET_PATH (nasnet) sorting was used
 %   <session>.mat                    otherwise (unsorted / behavior-only)
 % When INCLUDE_ITI is true, '-wITIs' is added before .mat in all three.
+if any(strcmp(metadata.probe_type, 'fhc')) && isfield(S1.sorting, 'clusters')
+    S1 = link_fhc_clusters(S1);
+end
 S = unify_taskTables(S1,unique(taskTypes));
 
 if ~exist(fullfile(OUT_PATH, session_name, 'tables'), 'dir'), mkdir(fullfile(OUT_PATH, session_name, 'tables')); end
@@ -461,6 +486,10 @@ fprintf('\n~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n');
 end
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
 function [nevnames, nevpaths] = parse_and_order_tasks(filePattern)
 %PARSE_AND_ORDER_TASKS  Discover .ns5 files, sort chronologically, and tag each with a task name.
 %   [nevnames, nevpaths, tasks, taskTypes] = parse_and_order_tasks(filePattern)
@@ -483,6 +512,8 @@ raw_filepaths = arrayfun(@(x) fullfile(x.folder, x.name), raw_files, 'uni', 0);
 % Sort files chronologically by their recording start time (not filename)
 nsx_hdrs = cellfun(@(q) read_nsx(q,'readdata',false), raw_filepaths, 'uni', 0);
 recording_times = cellfun(@(l) l.hdr.timeOrigin, nsx_hdrs, 'uni', 0);
+% Compare as dates, not text (as text, '01-Dec' sorts before '30-Nov')
+recording_times = datetime(recording_times, 'InputFormat', 'dd-MMM-yyyy HH:mm:ss.SSS');
 [~,idx] = sort(recording_times);
 nevnames = nevnames(idx);
 nevpaths = raw_filepaths(idx);
@@ -600,12 +631,59 @@ chans_tbl.probe_depth_mm = repmat(metadata.probe_depth_mm(probe), height(chans_t
 chans_tbl.probe_gridHole = repmat(metadata.probe_gridHole(probe), height(chans_tbl), 1);
 end
 
-function chans_tbl = build_fhc_clusters_row(this_task, chans, metadata, probe)
-%BUILD_FHC_CLUSTERS_ROW  Build one file's per-unit cluster metadata row(s) for an FHC probe.
-% Task name encodes the unit number (e.g. 'unit03') being recorded in this file
-out = regexp(this_task, 'unit(\d{2})', 'tokens', 'once');
-unitNum = str2double(out{1});
+function [unitNum, unitDepth, depths] = parse_fhc_unit(fname, depths)
+%PARSE_FHC_UNIT  Get the unit number and depth (mm) of an FHC file from its name.
+%   'ani_scrappy_0183b_mdir1'         -> unit 2 (a=1, b=2, ...), 2nd depth in metadata
+%   'sv02ofluA7000_unit011265650543'  -> 7 mm (7000 um); the unit is that depth's position
+%                                        in metadata (the number after 'unit' is ignored)
+%   'blah_unit03'                     -> unit 3, 3rd depth in metadata
+%   'ani_scrappy_0183_rfmp1'          -> [] (behavior only, no neuron)
+%   depths : depths (mm) in the order listed in metadata.json. A depth that is only in a
+%            file name is added to the end, so pass the output back in for the next file.
+unitDepth = NaN;
+tok = regexpi(fname, 'unit_?(\d+)', 'tokens', 'once');
+if ~isempty(tok)
+    um = regexpi(fname, '[a-z](\d{3,5})_unit', 'tokens', 'once'); % depth in microns, e.g. 'A7000_unit'
+    if ~isempty(um)
+        unitDepth = str2double(um{1})/1000;
+        [offBy, unitNum] = min(abs(depths(:) - unitDepth));
+        if isempty(unitNum) || offBy >= 0.005 % not listed (allowing for rounding): add as a new unit
+            warning('PROCESS_RECORDING:depthMismatch', ...
+                '%s was recorded at %g mm, which is not in metadata.json. Adding it as a new unit.', fname, unitDepth);
+            depths = [depths(:); unitDepth];
+            unitNum = numel(depths);
+        end
+        unitDepth = depths(unitNum);
+        return;
+    end
+    unitNum = str2double(tok{1});
+    % A session with one depth has only one place this unit can be from
+    if numel(depths) == 1, unitDepth = depths(1); end
+else
+    tok = regexpi(fname, '_\d+([a-z])_', 'tokens', 'once');
+    if isempty(tok), unitNum = []; return; end
+    unitNum = double(lower(tok{1})) - double('a') + 1;
+end
+if unitNum >= 1 && unitNum <= numel(depths)
+    unitDepth = depths(unitNum);
+end
+if isnan(unitDepth)
+    warning('PROCESS_RECORDING:noUnitDepth', ...
+        '%s is unit %d, but metadata.json has %d depth(s): probe_depth_mm set to NaN.', fname, unitNum, numel(depths));
+end
+end
 
+function prefix = fhc_unit_prefix(unitNum)
+%FHC_UNIT_PREFIX  Unit 1 -> 'a_', 2 -> 'b_', ... 26 -> 'z_', then 'unit27_' and so on.
+if unitNum >= 1 && unitNum <= 26
+    prefix = [char('a' + unitNum - 1), '_'];
+else
+    prefix = sprintf('unit%d_', unitNum);
+end
+end
+
+function chans_tbl = build_fhc_clusters_row(unitNum, unitDepth, chans, metadata, probe)
+%BUILD_FHC_CLUSTERS_ROW  Build one file's per-unit cluster metadata row(s) for an FHC probe.
 if size(chans,1) == 1
     chans_tbl = table({metadata.sess_name}, 'VariableNames', {'sess_name'});
 else
@@ -617,24 +695,56 @@ chans_tbl.probe_index = repmat(probe, height(chans_tbl), 1);
 chans_tbl.unit_id = repmat(unitNum, height(chans_tbl), 1);
 chans_tbl.best_channel = chans(:,1);
 chans_tbl.sort_code = chans(:,2);
-if unitNum <= numel(metadata.probe_depth_mm)
-    chans_tbl.probe_depth_mm = repmat(metadata.probe_depth_mm(unitNum), height(chans_tbl), 1);
-else
-    chans_tbl.probe_depth_mm = NaN(height(chans_tbl), 1);
-end
+chans_tbl.probe_depth_mm = repmat(unitDepth, height(chans_tbl), 1);
 chans_tbl.probe_label = repmat(metadata.probe_label{probe}, height(chans_tbl), 1);
 chans_tbl.probe_type = repmat(metadata.probe_type{probe}, height(chans_tbl), 1);
 chans_tbl.probe_config = repmat(metadata.probe_config{probe}, height(chans_tbl), 1);
 chans_tbl.hardware_config = repmat(metadata.hardware_config{probe}, height(chans_tbl), 1);
-chans_tbl.probe_gridHole = repmat(metadata.probe_gridHole{probe}, height(chans_tbl), 1);
+grid_hole = strjoin(cellstr(metadata.probe_gridHole{probe}), ','); % several holes -> 'a1,m1'
+chans_tbl.probe_gridHole = repmat(grid_hole, height(chans_tbl), 1);
 end
 
 function chans_tbl_all = finalize_fhc_clusters_table(chans_tbl_all)
 %FINALIZE_FHC_CLUSTERS_TABLE  Deduplicate rows, assign cluster ids, and categoricalize the accumulated FHC cluster table.
-chans_tbl_all = unique(chans_tbl_all, 'rows');
+% Compare ids only: a NaN depth never equals another NaN, so it would leave duplicates
+[~, keep] = unique(chans_tbl_all(:, {'unit_id','best_channel','sort_code'}), 'rows');
+chans_tbl_all = chans_tbl_all(keep, :);
 chans_tbl_all.cluster_id = (1:height(chans_tbl_all))'-1;
 chans_tbl_all = movevars(chans_tbl_all,{'cluster_id'},'After','probe_index');
 chans_tbl_all = categoricalize_columns(chans_tbl_all);
+end
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+function S = link_fhc_clusters(S)
+%LINK_FHC_CLUSTERS  Make S.sorting.clusters index the right fields and spike columns.
+%   Adds to S.sorting.clusters:
+%     fields    : names of the fields of S recorded from this unit, e.g. {'a_mdir1','a_oflu1'}
+%     spike_col : column of spiketimes_1 / netlabels_1 with this cluster's spikes
+%   A file only has columns for the sort codes found in it, so the same column could be
+%   a different code in another file. Here column = sort_code + 1 in every file, and
+%   codes a file doesn't have are left empty.
+clusters = S.sorting.clusters;
+names = fieldnames(S);
+names = names(cellfun(@(f) isfield(S.(f), 'unit_id'), names));
+n_cols = max(clusters.sort_code) + 1;
+
+for i = 1:numel(names)
+    codes = S.(names{i}).dat(1).channels(:,2); % sort code of each column, in this file
+    for v = {'spiketimes_1', 'netlabels_1'}
+        old = S.(names{i}).tbl.(v{1});
+        new = cell(size(old,1), n_cols);
+        if ~isempty(codes)
+            if all(cellfun(@iscell, old(:))), old = vertcat(old{:}); end
+            new(:, codes+1) = old;
+        end
+        S.(names{i}).tbl.(v{1}) = new;
+    end
+end
+
+unit_ids = cellfun(@(f) S.(f).unit_id, names);
+clusters.fields = arrayfun(@(u) names(unit_ids == u)', clusters.unit_id, 'uni', 0);
+clusters.spike_col = clusters.sort_code + 1;
+S.sorting.clusters = clusters;
 end
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%

@@ -17,6 +17,10 @@ function [nev,out_ns5,out_ns2] = extract_nevout(NEVPATH,varargin)
     %   READ_LFP    -  True/False for reading lfp data 
     %                  (Default: False)
     %   alignPulseEnabled - True/False 
+    %   KEEP_SORT_CODES - True/False, used with SPIKE_SORT. On channels that
+    %                  already have sort codes saved in the nev file, use those
+    %                  instead of nasnet's 0/1 (saved 255 = noise becomes 0)
+    %                  (Default: False)
     %
     
     %%% Outputs: %%%
@@ -45,6 +49,7 @@ function [nev,out_ns5,out_ns2] = extract_nevout(NEVPATH,varargin)
     addParameter(p, 'READ_LFP', false, @islogical); % CORRECT_ONLY must be logical
     addParameter(p, 'KEEP_INT', false, @islogical);
     addParameter(p, 'alignPulseEnabled', false)
+    addParameter(p, 'KEEP_SORT_CODES', false, @islogical);
 
     % Parse the inputs
     parse(p, NEVPATH, varargin{:});
@@ -57,6 +62,7 @@ function [nev,out_ns5,out_ns2] = extract_nevout(NEVPATH,varargin)
     READ_LFP = p.Results.READ_LFP;
     KEEP_INT = p.Results.KEEP_INT;
     ALIGN_PULSE = p.Results.alignPulseEnabled;
+    KEEP_SORT_CODES = p.Results.KEEP_SORT_CODES;
 
     [file_path,file_name,~] = fileparts(NEVPATH);
     NEVPATH = fullfile(file_path,file_name);
@@ -71,6 +77,7 @@ function [nev,out_ns5,out_ns2] = extract_nevout(NEVPATH,varargin)
     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     if SPIKE_SORT
         [slabel,nev1,net_labels,waveforms] = runNASNet([NEVPATH '.nev'],GAMMA,'netFolder',netFolder,'netname','UberNet_N50_L1');
+        if KEEP_SORT_CODES, nev1 = restoreSortCodes(nev1, readNEV([NEVPATH '.nev'])); end
         nev = struct();
         nev.nev = nev1;
         nev.slabel = slabel;
@@ -79,8 +86,22 @@ function [nev,out_ns5,out_ns2] = extract_nevout(NEVPATH,varargin)
     else
         %nev = read_nev([NEVPATH '.nev']);
         nev = readNEV([NEVPATH '.nev']);
-        if ~ALIGN_PULSE
+        if ~ALIGN_PULSE & ~isempty(nev)
             nev = nev(nev(:,2)~=0,:);
         end
     end
+end
+
+function nev = restoreSortCodes(nev, saved)
+%RESTORESORTCODES  Put a file's saved sort codes back on channels that have any.
+%   nev has nasnet's 0/1 in column 2; saved is the same file read directly.
+for ch = unique(saved(saved(:,1) >= 1 & saved(:,1) <= 512, 1))'
+    rows = saved(:,1) == ch;
+    codes = saved(rows, 2);
+    codes(codes == 255) = 0;
+    if any(codes)
+        nev(rows, 2) = codes;
+        fprintf('Channel %d: using sort codes saved in the nev file (%s)\n', ch, num2str(unique(codes)'));
+    end
+end
 end
