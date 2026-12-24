@@ -14,6 +14,7 @@ $LocalDataPath = "D:\"
 $ServerDataPath = "Z:\"
 $ProcessedDataPath = "X:\"
 $ClusterDataPath = "mayolab@h2p.crc.pitt.edu:\ix1\pmayo\lab_NHPdata\"
+$ClusterProcessedPath = "mayolab@h2p.crc.pitt.edu:\vast\pmayo\lab_NHPdata\"   # motion, trimming, sorting, postprocessing
 
 # Directories where code and software are stored
 $MatlabExePath = "C:\Program Files\MATLAB\R2019b\bin\matlab.exe"
@@ -965,15 +966,15 @@ function data_to_cluster {
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 # Runs the actual processing pipeline on the cluster, in order, via sbatch:
-#   1. PREPROCESSING  (smp partition, CPU)
+#   1. PREPROCESSING and SHAKE TRIMMING, at the same time (smp partition, CPU)
 #   2. SPIKE SORTING  (gpu partition, needs a GPU for the sorter)
 #   3. POSTPROCESSING (smp partition, CPU)
 #   4. MATLAB TABLE   (smp partition, CPU)
 #   5. PLOTS          (smp partition, CPU) - run once per probe (0 and 1)
-# Stages 2, 3, and 5 are skipped for "behav"/"fhc" protocols, since those
-# sessions have no Neuropixel probe data to sort/postprocess/plot - only
-# preprocessing and the matlab table run for them.
-# Each stage is submitted with sbatch, then this function blocks (via
+# Only the matlab table runs for "behav"/"fhc" protocols, since those
+# sessions have no Neuropixel probe data to preprocess/sort/postprocess/plot.
+# Stages 1-3 are submitted with submit_pipeline.sh, which starts one task per
+# probe in metadata.json. After submitting a stage, this function blocks (via
 # Wait-ForJobCompletion) until that stage's job finishes on the cluster before
 # submitting the next one, since each stage depends on the previous stage's output.
 
@@ -1052,7 +1053,7 @@ function submit_serial_jobs {
         # -X restricts sacct to the job allocation itself (skip individual job
         # steps), -n drops the header, --parsable2 pipe-delimits fields cleanly.
         # For an array job, "-j $jobId" returns one row per sub-task.
-        $sacctCmd = "sacct -j $jobId -X -n -o State,ExitCode --parsable2"
+        $sacctCmd = "sacct -M $partition -j $jobId -X -n -o State,ExitCode --parsable2"
         $sacctOutput = ssh $sshUser $sacctCmd 2>$null
         $sacctLines = $sacctOutput -split "`n" | Where-Object { $_ }
 
@@ -1083,47 +1084,48 @@ function submit_serial_jobs {
     Write-Host "Submitting jobs for session '$session' with protocol '$protocol'..." -ForegroundColor Cyan
 
     # "behav" and "fhc" sessions are pure behavioral/FHC recordings with no
-    # spike data to sort, so spike sorting (stage 2) and postprocessing
-    # (stage 3) don't apply - only preprocessing and the matlab table run.
+    # spike data to sort, so only the matlab table (stage 4) runs.
     $skipSpikeSortingStages = ($protocol -in @("behav", "fhc"))
 
-    # ---- 1. PREPROCESSING (smp) ----
-    # Runs submit_preprocess.sh on the cluster to prep the raw data
-    # (e.g. filtering/formatting) before spike sorting can run on it.
-    Write-Host "PREPROCESSING.........................................."
-    $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_preprocess.sh $session $protocol"
-    $submitOutput = ssh $sshUser $submitCmd
+    if (-not $skipSpikeSortingStages) {
+        # ---- 1. PREPROCESSING and SHAKE TRIMMING (smp) ----
+        # Neither one uses the other's output, so both are submitted right away
+        # and then this waits for both. Trimming finishes right away if the
+        # protocol doesn't use it.
+        $firstJobIds = @()
 
-    if ($submitOutput -match 'Submitted batch job (\d+)') {
-        $jobId = $matches[1]
-        Write-Host "Submitted job ID: $jobId" -ForegroundColor Green
+        foreach ($stage in @("preprocess", "trimming")) {
+            Write-Host "$($stage.ToUpper()).........................................."
+            $submitCmd = "cd $ClusterNHPipePath ; bash submit_pipeline.sh $stage $session $protocol"
+            # Joined into one string, because -match only fills in $matches for a single string
+            $submitOutput = (ssh $sshUser $submitCmd) -join "`n"
 
-        # submit_preprocess.sh submits a 2-task array job (e.g. "<jobId>_0"
-        # and "<jobId>_1") - we only need to know both have finished, not
-        # whether they succeeded, hence -requireSuccess $false.
-        $stageSucceeded = Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "smp" -requireSuccess $false
+            if ($submitOutput -match 'Submitted batch job (\d+)') {
+                $firstJobIds += $matches[1]
+                Write-Host "Submitted job ID: $($matches[1])" -ForegroundColor Green
+            } else {
+                Write-Host "Failed to parse job ID from submission output:" -ForegroundColor Red
+                Write-Host $submitOutput
+                return
+            }
+        }
+
+        # We only need to know both jobs (and their sub-tasks) have finished,
+        # not whether they succeeded, hence -requireSuccess $false.
+        foreach ($jobId in $firstJobIds) {
+            Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "smp" -requireSuccess $false | Out-Null
+        }
 
         # Fix permissions after every stage - success or failure - so whatever
         # was produced so far stays accessible even if the pipeline stops here.
         set_cluster_permissions -remoteDirLinux $remoteDirLinux
 
-        if (-not $stageSucceeded) {
-            Write-Host "Aborting pipeline: PREPROCESSING failed for session '$session'." -ForegroundColor Red
-            return
-        }
-    } else {
-        Write-Host "Failed to parse job ID from submission output:" -ForegroundColor Red
-        Write-Host $submitOutput
-        return
-    }
-
-    if (-not $skipSpikeSortingStages) {
         # ---- 2. SPIKE SORTING (gpu) ----
         # Runs submit_sorting.sh on the gpu partition, since the spike sorter
         # needs a GPU. Depends on the preprocessed output from stage 1.
         Write-Host "SPIKE SORTING.........................................."
-        $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_sorting.sh $session $protocol"
-        $submitOutput = ssh $sshUser $submitCmd
+        $submitCmd = "cd $ClusterNHPipePath ; bash submit_pipeline.sh sorting $session $protocol"
+        $submitOutput = (ssh $sshUser $submitCmd) -join "`n"
 
         if ($submitOutput -match 'Submitted batch job (\d+)') {
             $jobId = $matches[1]
@@ -1151,8 +1153,8 @@ function submit_serial_jobs {
         # Runs submit_postprocess.sh back on the smp (CPU) partition to clean up
         # and package the spike sorting output from stage 2.
         Write-Host "POSTPROCESSING.........................................."
-        $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_postprocess.sh $session $protocol"
-        $submitOutput = ssh $sshUser $submitCmd
+        $submitCmd = "cd $ClusterNHPipePath ; bash submit_pipeline.sh postprocess $session $protocol"
+        $submitOutput = (ssh $sshUser $submitCmd) -join "`n"
 
         if ($submitOutput -match 'Submitted batch job (\d+)') {
             $jobId = $matches[1]
@@ -1176,14 +1178,14 @@ function submit_serial_jobs {
             return
         }
     } else {
-        Write-Host "Skipping SPIKE SORTING and POSTPROCESSING for protocol '$protocol'." -ForegroundColor Yellow
+        Write-Host "Skipping PREPROCESSING, SHAKE TRIMMING, SPIKE SORTING and POSTPROCESSING for protocol '$protocol'." -ForegroundColor Yellow
     }
 
     # ---- 4. MATLAB TABLE (smp) ----
     # Runs submit_matlabTbl.sh on the smp partition to build the final MATLAB
     # results table from the fully processed data (output of stage 3).
     Write-Host "MATLAB TABLE.........................................."
-    $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_matlabTbl.sh $session $protocol"
+    $submitCmd = "cd $ClusterNHPipePath ; sbatch slurm/submit_matlabTbl.sh $session $protocol"
     $submitOutput = ssh $sshUser $submitCmd
 
     if ($submitOutput -match 'Submitted batch job (\d+)') {
@@ -1221,7 +1223,7 @@ function submit_serial_jobs {
         $plotSubmitFailed = $false
 
         foreach ($probe in @(0, 1)) {
-            $submitCmd = "cd $ClusterNHPipePath ; sbatch submit_plots.sh $session $probe $protocol"
+            $submitCmd = "cd $ClusterNHPipePath ; sbatch slurm/submit_plots.sh $session $probe $protocol"
             $submitOutput = ssh $sshUser $submitCmd
 
             if ($submitOutput -match 'Submitted batch job (\d+)') {
@@ -1261,7 +1263,8 @@ function submit_serial_jobs {
 # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 # Pulls this session's processed results down from the cluster
-# ($ClusterDataPath$session) into the local processed-data archive
+# ($ClusterDataPath$session for figs and tables, $ClusterProcessedPath$session
+# for sorting and postprocessing) into the local processed-data archive
 # ($ProcessedDataPath$session), so results can be browsed locally
 # without needing to ssh into the cluster every time.
 #
@@ -1280,8 +1283,6 @@ function cluster_to_server {
         [string]$session
     )
 
-    $remoteDir = "$ClusterDataPath$session"
-    $remoteDirLinux = ($remoteDir -replace '^[^:]+:', '') -replace '\\', '/'
     $localSessionDir = Join-Path $ProcessedDataPath $session
 
     if (-not (Test-Path $localSessionDir)) {
@@ -1289,76 +1290,80 @@ function cluster_to_server {
         Write-Host "Created local directory: $localSessionDir" -ForegroundColor Green
     }
 
-    Write-Host "Checking cluster folder for files to sync: $remoteDir..." -ForegroundColor Cyan
-
-    # List every file under the remote session folder, skipping raw data
-    # extensions and anything under a "preprocess" folder, printing
-    # "<size-bytes> <mtime-epoch> <path-relative-to-session-folder>" per line.
-    # LC_ALL=C keeps the number formatting (decimal point) consistent
-    # regardless of the remote shell's locale.
-    $findCmd = "LC_ALL=C find '$remoteDirLinux' -type f -not -path '*/preprocess/*' -not \( -iname '*.nev' -o -iname '*.ns5' -o -iname '*.ns2' -o -iname '*.xfg' -o -iname '*.bin' \) -printf '%s %T@ %P\n'"
-    $remoteListing = ssh $sshUser $findCmd 2>$null
-    $remoteLines = $remoteListing -split "`n" | Where-Object { $_ }
-
-    if (-not $remoteLines) {
-        Write-Host "No syncable files found on the cluster for session '$session' (or everything is excluded)." -ForegroundColor Yellow
-        Write-Host "........................................................."
-        return
-    }
-
     $copiedCount = 0
     $skippedCount = 0
 
-    foreach ($line in $remoteLines) {
-        # Limit to 3 fields so spaces inside the relative path aren't split on
-        $parts = $line -split ' ', 3
-        if ($parts.Count -lt 3) { continue }
+    foreach ($clusterPath in @($ClusterDataPath, $ClusterProcessedPath)) {
+        $remoteDir = "$clusterPath$session"
+        $remoteDirLinux = ($remoteDir -replace '^[^:]+:', '') -replace '\\', '/'
 
-        $remoteSize = [int64]$parts[0]
-        $remoteMtime = [double]$parts[1]
-        $relPath = $parts[2]
+        Write-Host "Checking cluster folder for files to sync: $remoteDir..." -ForegroundColor Cyan
 
-        $localFilePath = Join-Path $localSessionDir ($relPath -replace '/', '\')
+        # List every file under the remote session folder, skipping raw data
+        # extensions and anything under a "preprocess" folder, printing
+        # "<size-bytes> <mtime-epoch> <path-relative-to-session-folder>" per line.
+        # LC_ALL=C keeps the number formatting (decimal point) consistent
+        # regardless of the remote shell's locale.
+        $findCmd = "LC_ALL=C find '$remoteDirLinux' -type f -not -path '*/preprocess/*' -not \( -iname '*.nev' -o -iname '*.ns5' -o -iname '*.ns2' -o -iname '*.xfg' -o -iname '*.bin' \) -printf '%s %T@ %P\n'"
+        $remoteListing = ssh $sshUser $findCmd 2>$null
+        $remoteLines = $remoteListing -split "`n" | Where-Object { $_ }
 
-        $needsCopy = $true
-        if (Test-Path $localFilePath -PathType Leaf) {
-            $localFile = Get-Item $localFilePath
-            $localMtime = [double]([DateTimeOffset]$localFile.LastWriteTimeUtc).ToUnixTimeSeconds()
-
-            # Treat the file as unchanged if the size matches and the mtimes
-            # are within a few seconds of each other (some slack to account
-            # for clock/timestamp-precision differences between the Linux
-            # cluster and this Windows machine).
-            if (($localFile.Length -eq $remoteSize) -and ([Math]::Abs($remoteMtime - $localMtime) -lt 5)) {
-                $needsCopy = $false
-            }
+        if (-not $remoteLines) {
+            Write-Host "No syncable files found in $remoteDir (or everything is excluded)." -ForegroundColor Yellow
+            continue
         }
 
-        if ($needsCopy) {
-            $localParentDir = Split-Path $localFilePath -Parent
-            if (-not (Test-Path $localParentDir)) {
-                New-Item -ItemType Directory -Path $localParentDir -Force | Out-Null
-            }
+        foreach ($line in $remoteLines) {
+            # Limit to 3 fields so spaces inside the relative path aren't split on
+            $parts = $line -split ' ', 3
+            if ($parts.Count -lt 3) { continue }
 
-            Write-Host "Copying $relPath ..."
-            $remoteFileSpec = $sshUser + ":" + $remoteDirLinux + "/" + $relPath
+            $remoteSize = [int64]$parts[0]
+            $remoteMtime = [double]$parts[1]
+            $relPath = $parts[2]
 
-            # Windows' bundled scp.exe has a bug where "-p" (preserve mtime)
-            # fails to apply the timestamp locally after a download ("local
-            # chmod ... No such file or directory"), even though the file
-            # itself transfers fine. So we don't pass -p here - instead we
-            # set the local mtime ourselves from $remoteMtime right after,
-            # which is what the size+mtime check above actually depends on
-            # to correctly skip this file as unchanged on the next run.
-            scp $remoteFileSpec $localFilePath | Out-Null
+            $localFilePath = Join-Path $localSessionDir ($relPath -replace '/', '\')
 
+            $needsCopy = $true
             if (Test-Path $localFilePath -PathType Leaf) {
-                (Get-Item $localFilePath).LastWriteTimeUtc = [DateTimeOffset]::FromUnixTimeSeconds([long]$remoteMtime).UtcDateTime
+                $localFile = Get-Item $localFilePath
+                $localMtime = [double]([DateTimeOffset]$localFile.LastWriteTimeUtc).ToUnixTimeSeconds()
+
+                # Treat the file as unchanged if the size matches and the mtimes
+                # are within a few seconds of each other (some slack to account
+                # for clock/timestamp-precision differences between the Linux
+                # cluster and this Windows machine).
+                if (($localFile.Length -eq $remoteSize) -and ([Math]::Abs($remoteMtime - $localMtime) -lt 5)) {
+                    $needsCopy = $false
+                }
             }
 
-            $copiedCount++
-        } else {
-            $skippedCount++
+            if ($needsCopy) {
+                $localParentDir = Split-Path $localFilePath -Parent
+                if (-not (Test-Path $localParentDir)) {
+                    New-Item -ItemType Directory -Path $localParentDir -Force | Out-Null
+                }
+
+                Write-Host "Copying $relPath ..."
+                $remoteFileSpec = $sshUser + ":" + $remoteDirLinux + "/" + $relPath
+
+                # Windows' bundled scp.exe has a bug where "-p" (preserve mtime)
+                # fails to apply the timestamp locally after a download ("local
+                # chmod ... No such file or directory"), even though the file
+                # itself transfers fine. So we don't pass -p here - instead we
+                # set the local mtime ourselves from $remoteMtime right after,
+                # which is what the size+mtime check above actually depends on
+                # to correctly skip this file as unchanged on the next run.
+                scp $remoteFileSpec $localFilePath | Out-Null
+
+                if (Test-Path $localFilePath -PathType Leaf) {
+                    (Get-Item $localFilePath).LastWriteTimeUtc = [DateTimeOffset]::FromUnixTimeSeconds([long]$remoteMtime).UtcDateTime
+                }
+
+                $copiedCount++
+            } else {
+                $skippedCount++
+            }
         }
     }
 

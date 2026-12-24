@@ -17,6 +17,10 @@ function [nev,out_ns5,out_ns2] = extract_nevout(NEVPATH,varargin)
     %   READ_LFP    -  True/False for reading lfp data 
     %                  (Default: False)
     %   alignPulseEnabled - True/False 
+    %   ONLY_CHANNELS - cell array of ns5 channel labels. If given, only these
+    %                  channels and the digital codes are read (no spikes), to
+    %                  save memory. For behavior only and neuropixel sessions.
+    %                  (Default: {} = read everything)
     %   KEEP_SORT_CODES - True/False, used with SPIKE_SORT. On channels that
     %                  already have sort codes saved in the nev file, use those
     %                  instead of nasnet's 0/1 (saved 255 = noise becomes 0)
@@ -50,6 +54,7 @@ function [nev,out_ns5,out_ns2] = extract_nevout(NEVPATH,varargin)
     addParameter(p, 'KEEP_INT', false, @islogical);
     addParameter(p, 'alignPulseEnabled', false)
     addParameter(p, 'KEEP_SORT_CODES', false, @islogical);
+    addParameter(p, 'ONLY_CHANNELS', {}, @iscell);
 
     % Parse the inputs
     parse(p, NEVPATH, varargin{:});
@@ -63,9 +68,18 @@ function [nev,out_ns5,out_ns2] = extract_nevout(NEVPATH,varargin)
     KEEP_INT = p.Results.KEEP_INT;
     ALIGN_PULSE = p.Results.alignPulseEnabled;
     KEEP_SORT_CODES = p.Results.KEEP_SORT_CODES;
+    ONLY_CHANNELS = p.Results.ONLY_CHANNELS;
 
     [file_path,file_name,~] = fileparts(NEVPATH);
     NEVPATH = fullfile(file_path,file_name);
+
+    if ~isempty(ONLY_CHANNELS)
+        out_ns5 = read_ns5Channels([NEVPATH '.ns5'], ONLY_CHANNELS);
+        nev = read_nevCodes([NEVPATH '.nev']);
+        if ~isempty(nev) && ~ALIGN_PULSE, nev = nev(nev(:,2)~=0,:); end
+        out_ns2 = false;
+        return
+    end
 
     out_ns5 = read_nsx([NEVPATH '.ns5'],'keepint', KEEP_INT);
     if READ_LFP

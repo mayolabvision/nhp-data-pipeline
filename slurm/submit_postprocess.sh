@@ -50,6 +50,7 @@ run_postprocess(
 echo "======================================================"
 
 #################################################################
+bash slurm/share_with_lab.sh "$SESSION"
 echo "DONE"
 
 crc-job-stats

@@ -102,7 +102,7 @@ case 'rfmp'
     tbl.saccades = cell(height(tbl), 1);
     validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
     tbl.saccades(validRows) = cellfun(@(v,f) ...
-        num2cell(detect_saccades(v(:, f(1):end)) + f(1), 2), ...
+        num2cell(detect_saccades(v(:, f(1):end)) + f(1) - 1, 2), ...
         tbl.eyeVel(validRows), tbl.FIXATE(validRows), 'uni', 0);
 
 %---------------------------------------- rfMapping_movie ----------------------------------------%
@@ -138,7 +138,7 @@ case 'rfmv'
     tbl.saccades = cell(height(tbl), 1);
     validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
     tbl.saccades(validRows) = cellfun(@(v,f) ...
-        num2cell(detect_saccades(v(:, f(1):end)) + f(1), 2), ...
+        num2cell(detect_saccades(v(:, f(1):end)) + f(1) - 1, 2), ...
         tbl.eyeVel(validRows), tbl.FIXATE(validRows), 'uni', 0);
 
 %---------------------------------------- dirmem_withhelp + RFmap ----------------------------------------%
@@ -160,7 +160,7 @@ case 'rfsa'
     tbl.saccades = cell(height(tbl), 1);
     validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
     tbl.saccades(validRows) = cellfun(@(v,f) ...
-        num2cell(detect_saccades(v(:, f(1):end)) + f(1), 2), ...
+        num2cell(detect_saccades(v(:, f(1):end)) + f(1) - 1, 2), ...
         tbl.eyeVel(validRows), tbl.FIXATE(validRows), 'uni', 0);
 
     [~,rVel] = cellfun(@(q) cart2pol(q(1,:),q(2,:)), tbl.eyeVel, 'uni', 0);
@@ -250,7 +250,7 @@ case 'mdir'
     tbl.saccades = cell(height(tbl), 1);
     validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
     tbl.saccades(validRows) = cellfun(@(v,f) ...
-        num2cell(detect_saccades(v(:, f(1):end)) + f(1), 2), ...
+        num2cell(detect_saccades(v(:, f(1):end)) + f(1) - 1, 2), ...
         tbl.eyeVel(validRows), tbl.FIXATE(validRows), 'uni', 0);
 
     [~,rVel] = cellfun(@(q) cart2pol(q(1,:),q(2,:)), tbl.eyeVel, 'uni', 0);
@@ -345,7 +345,7 @@ case 'rfpu'
     tbl.saccades = cell(height(tbl), 1);
     validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
     tbl.saccades(validRows) = cellfun(@(v,f) ...
-        num2cell(detect_saccades(v(:, f(1):end), 'VEL_THRESH', 30, 'ACC_THRESH', 500) + f(1), 2), ...
+        num2cell(detect_saccades(v(:, f(1):end), 'VEL_THRESH', 30, 'ACC_THRESH', 500) + f(1) - 1, 2), ...
         tbl.eyeVel(validRows), tbl.FIXATE(validRows), 'uni', 0);
 
     [pursuitOnset, pursuitLatency] = cellfun(@(u,v,w) detect_pursuitOnset(u, v, w, 'PLOT_TRACES', false), tbl.eyeVel, num2cell(tbl.PURSUIT_TARG_ON), num2cell(tbl.speed), 'uni', 1);
@@ -385,7 +385,7 @@ case 'purs'
     tbl.saccades = cell(height(tbl), 1);
     validRows = cellfun(@(f) ~isempty(f) && all(~isnan(f)), tbl.FIXATE);
     tbl.saccades(validRows) = cellfun(@(v,f) ...
-        num2cell(detect_saccades(v(:, f(1):end), 'VEL_THRESH', 30, 'ACC_THRESH', 500) + f(1), 2), ...
+        num2cell(detect_saccades(v(:, f(1):end), 'VEL_THRESH', 30, 'ACC_THRESH', 500) + f(1) - 1, 2), ...
         tbl.eyeVel(validRows), tbl.FIXATE(validRows), 'uni', 0);
 
     if ismember('PURSUIT_TARG_ON', tbl.Properties.VariableNames)
@@ -398,6 +398,31 @@ case 'purs'
 case 'absp'
     tbl = expandConditionText(tbl);
 
+    % A recording with only saccade or only pursuit trials is missing the other block's column
+    blockCols = {'SACCADE_BLOCK', 'PURSUIT_BLOCK'};
+    missingBlocks = blockCols(~ismember(blockCols, tbl.Properties.VariableNames));
+    if numel(missingBlocks) == 2
+        warning('handle_taskSpecifics:noBlockCodes', 'No saccade or pursuit block codes found: treating every trial as pursuit.');
+    end
+    for i = 1:numel(missingBlocks)
+        tbl.(missingBlocks{i}) = nan(height(tbl), 1);
+    end
+
+    % TARG_ON is only a cell column if some trial has more than one, so make it one for the loop below
+    if ismember('TARG_ON', tbl.Properties.VariableNames) && ~iscell(tbl.TARG_ON)
+        tbl.TARG_ON = num2cell(tbl.TARG_ON);
+    end
+
+    % Early versions of this task didn't save thisTrialAngle, so work it out
+    if ~ismember('thisTrialAngle', tbl.Properties.VariableNames) && ismember('nextAngle', tbl.Properties.VariableNames)
+        tbl.angle = compute_abspAngle(tbl);
+    end
+
+    % Some sessions save distance for every trial, in pixels
+    if ismember('distance', tbl.Properties.VariableNames)
+        tbl.distance = round(pix2deg(tbl.distance, tbl(1,:).params.block.screenDistance, tbl(1,:).params.block.pixPerCM));
+    end
+
     % Define the columns to replace and their new names
     cols_to_replace = {'thisTrialAngle', 'pursuitSpeed'};
     new_names = {'angle', 'speed'};
@@ -408,6 +433,8 @@ case 'absp'
             tbl.Properties.VariableNames{ismember(tbl.Properties.VariableNames, cols_to_replace{i})} = new_names{i};
         end
     end
+
+    tbl.angle = mod(tbl.angle, 360); % thisTrialAngle saves rightward as 360
 
     colsToAdd = ["distance","speed","jump","crossingTime","saccadeOnset","saccadeOffset","saccadeLatency","saccadeOffset_dTheta", "saccadeOffset_dRho", "saccadeOffset_dist", "pursuitOnset", "pursuitLatency"];
     for c = colsToAdd
@@ -422,7 +449,7 @@ case 'absp'
     % LOOP THROUGH EACH ROW OF TABLE
     for row = 1:height(tbl)
         if ~isnan(tbl.FIXATE{row})
-            tbl.saccades(row) = {num2cell(detect_saccades(tbl.eyeVel{row}(:, tbl.FIXATE{row}(1):end)), 2)};
+            tbl.saccades(row) = {num2cell(detect_saccades(tbl.eyeVel{row}(:, tbl.FIXATE{row}(1):end)) + tbl.FIXATE{row}(1) - 1, 2)};
         end
 
         if ~isnan(tbl.SACCADE_BLOCK(row)) % SACCADE BLOCK
@@ -447,7 +474,7 @@ case 'absp'
                     tbl.saccadeOnset(row) = tbl.saccadeOnset(row)+(find(diff(eyeSac)<0,1,'last')+1);
                 end
 
-                tbl.saccadeLatency(row) = tbl.saccadeOnset(row) - tbl.FIX_OFF{row};
+                tbl.saccadeLatency(row) = tbl.saccadeOnset(row) - tbl.FIX_OFF{row}(1); % (1): the last saccade trial of a block can also hold a pursuit trial
 
                 [theta_eye, rho_eye] = cart2pol(tbl.eyePos{row}(1,tbl.saccadeOffset(row)+50),tbl.eyePos{row}(2,tbl.saccadeOffset(row)+50));
                 rho_targ = tbl.distance(row);
@@ -482,7 +509,11 @@ case 'absp'
                 tbl.crossingTime(row) = tbl.params(row).block.crossingTime;
             end
 
-            [pursuitOnset, pursuitLatency] = detect_pursuitOnset(tbl.eyeVel{row}, tbl.PURSUIT_TARG_ON(row), tbl.speed(row), 'PLOT_TRACES', false);
+            if ismember('PURSUIT_TARG_ON', tbl.Properties.VariableNames)
+                [pursuitOnset, pursuitLatency] = detect_pursuitOnset(tbl.eyeVel{row}, tbl.PURSUIT_TARG_ON(row), tbl.speed(row), 'PLOT_TRACES', false);
+            else
+                [pursuitOnset, pursuitLatency] = detect_pursuitOnset(tbl.eyeVel{row}, tbl.TARG_ON{row}, tbl.speed(row), 'PLOT_TRACES', false);
+            end
             tbl.pursuitOnset(row) = pursuitOnset;
             tbl.pursuitLatency(row) = pursuitLatency;
         end
@@ -494,6 +525,57 @@ otherwise % all other tasks, not defined here
     tbl = expandConditionText(tbl);
 end
 
+end
+
+function angle = compute_abspAngle(tbl)
+%COMPUTE_ABSPANGLE  Target direction (deg, 0-359) of each trial, for early
+%   ANIblocked_pursuitsacc sessions that didn't save thisTrialAngle.
+%   nextAngle : turn (45, -45 or 180) added to the direction of the last
+%               CORRECT trial. The first trial adds it to the block's 'angle'.
+%   newAngle  : the resulting direction, only saved for pursuit trials.
+%   The last saccade trial of a block also runs a pursuit trial in the same
+%   row. There, angle is the saccade's direction and newAngle the pursuit's.
+n = numel(tbl.nextAngle);
+angle = nan(n, 1);
+hasNew = ismember('newAngle', tbl.Properties.VariableNames);
+hasCorrect = ismember('CORRECT', tbl.Properties.VariableNames);
+lastCorrect = tbl.params(1).block.angle;
+nWrong = 0;
+for r = 1:n
+    if isnan(tbl.nextAngle(r)), continue; end % ITI or no result
+
+    n_correct = 0; % 2 if both the saccade and the pursuit in this row were correct
+    if hasCorrect
+        times = tbl.CORRECT(r,:);
+        if iscell(times), times = [times{:}]; end
+        n_correct = sum(~isnan(times));
+    end
+
+    this_angle = mod(lastCorrect + tbl.nextAngle(r), 360);
+    angle(r) = this_angle;
+    if ~isnan(tbl.SACCADE_BLOCK(r))
+        if n_correct > 0
+            lastCorrect = this_angle;
+            n_correct = n_correct - 1;
+        end
+        if ~hasNew || isnan(tbl.newAngle(r)), continue; end
+        this_angle = mod(lastCorrect + tbl.nextAngle(r), 360); % the pursuit in this row
+    elseif hasNew && ~isnan(tbl.newAngle(r))
+        angle(r) = mod(tbl.newAngle(r), 360);
+    end
+
+    % Pursuit: use the saved direction to check the running one, and correct it if needed
+    if hasNew && ~isnan(tbl.newAngle(r))
+        nWrong = nWrong + (this_angle ~= mod(tbl.newAngle(r), 360));
+        this_angle = mod(tbl.newAngle(r), 360);
+        lastCorrect = mod(this_angle - tbl.nextAngle(r), 360);
+    end
+    if n_correct > 0, lastCorrect = this_angle; end
+end
+if nWrong > 0
+    warning('handle_taskSpecifics:abspAngle', ...
+        '%d pursuit trials did not match the angle worked out from nextAngle. Check the saccade angles before them (are trials missing?).', nWrong);
+end
 end
 
 function tbl = combineTaskGroups(tbl_parts)

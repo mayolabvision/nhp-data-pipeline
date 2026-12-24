@@ -30,7 +30,8 @@ function PROCESS_RECORDING(session_name,varargin)
 %                    preprocess/motion/sorter run whose SpikeInterface
 %                    outputs should be pulled in (empty/'None' to skip)
 %   BEHAVIOR_ONLY  : true to skip all neural processing and only extract
-%                    behavior (default false)
+%                    behavior (default false; turned on automatically when
+%                    metadata.json has an empty probe list)
 %   INCLUDE_ITI    : true to retain inter-trial-interval (ITI) rows in the
 %                    output tables (default true)
 %
@@ -114,6 +115,8 @@ if BEHAV_ONLY | isempty(metadata.probe_type)
     metadata.probe_type = 'behavior';
     disp('BEHAVIOR ONLY');
 end
+% Also covers sessions with an empty probe list or no metadata.json
+if isequal(metadata.probe_type, 'behavior'), BEHAV_ONLY = true; end
 
 % Normalize the "no sorter" sentinel value to an empty path
 if isequal(SORTER_HASH, 'None')
@@ -152,7 +155,8 @@ for nevnum = 1:length(nevnames) % loop through nev files, in chronological order
             alignTimes = alignTimes(alignCodes>0);
         end
 
-        [nev, out_ns5, ~] = extract_nevout(nevpath, 'SPIKE_SORT', false, 'READ_LFP', false, 'alignPulseEnabled', true);
+        % Spikes come from the sorting output, so only load the eye/diode/pupil channels and digital codes
+        [nev, out_ns5, ~] = extract_nevout(nevpath, 'alignPulseEnabled', true, 'ONLY_CHANNELS', [eye_chan_labels(:)', {diode_chan_label, pupil_chan_label}]);
         startAcquisition = datetime(out_ns5.hdr.timeOrigin, 'InputFormat', 'dd-MMM-yyyy HH:mm:ss.SSS');
 
         [dat, dat_iti, ~, ~, ~] = format_datTrials(nev, out_ns5, 'EYE_CHAN_LABELS', eye_chan_labels, 'DIODE_CHAN_LABEL', diode_chan_label, 'PUPIL_CHAN_LABEL', pupil_chan_label);
@@ -303,7 +307,12 @@ for nevnum = 1:length(nevnames) % loop through nev files, in chronological order
     % No probe/neural data available (or BEHAVIOR_ONLY was requested);
     % extract behavior-only trial data with no spike-sorting.
     else
-        [nev, out_ns5, ~] = extract_nevout(nevpath);
+        if BEHAV_ONLY
+            % Only load the eye/diode/pupil channels and digital codes, to save memory
+            [nev, out_ns5, ~] = extract_nevout(nevpath, 'ONLY_CHANNELS', [eye_chan_labels(:)', {diode_chan_label, pupil_chan_label}]);
+        else
+            [nev, out_ns5, ~] = extract_nevout(nevpath);
+        end
         if ~isempty(nev)
             [dat, dat_iti, ~, ~, ~] = format_datTrials(nev, out_ns5, 'EYE_CHAN_LABELS', eye_chan_labels, 'DIODE_CHAN_LABEL', diode_chan_label, 'PUPIL_CHAN_LABEL', pupil_chan_label);
             tbl = convert_smithDat_mayoTbl(dat, dat_iti, 'HELPERS_PATH', HELPERS_PATH, 'INCLUDE_ITI', INCLUDE_ITI);
@@ -314,6 +323,12 @@ for nevnum = 1:length(nevnames) % loop through nev files, in chronological order
     end
 
     %------------------------------------- TASK-SPECIFIC ADDITIONS -------------------------------------%
+    % Skip files with no trials. Without this, the empty results would be saved over the previous file's field
+    if isempty(tbl)
+        warning('PROCESS_RECORDING:noTrials', 'No events or trials found in %s: skipping this file.', nevnames{nevnum});
+        continue
+    end
+
     % Extras/changes based on xmlName
     if ~isempty(tbl)
         [tbl,this_task] = handle_taskSpecifics(tbl);
@@ -327,11 +342,6 @@ for nevnum = 1:length(nevnames) % loop through nev files, in chronological order
     % (per probe) to the current task's trial table, converting sorted spike
     % times into per-trial cell arrays and building/loading cluster metadata.
     if SORTER_HASH
-        % SORTER_HASH is a hyphen-delimited hash string identifying the
-        % preprocessing / motion-correction / sorter run to pull from
-        hashes = split(SORTER_HASH, '-');
-        preprocess_hash = hashes{1}; pp_hash = hashes{2}; motion_hash = hashes{3}; %sorter_hash = hashes{4};
-
         sorting_all = []; 
         spike_times = cell(numel(metadata.probe_type),1);
         for probe = 1:numel(metadata.probe_type)
@@ -460,6 +470,7 @@ end
 if any(strcmp(metadata.probe_type, 'fhc')) && isfield(S1.sorting, 'clusters')
     S1 = link_fhc_clusters(S1);
 end
+taskTypes = taskTypes(~cellfun(@isempty, taskTypes)); % skipped files have no task
 S = unify_taskTables(S1,unique(taskTypes));
 
 if ~exist(fullfile(OUT_PATH, session_name, 'tables'), 'dir'), mkdir(fullfile(OUT_PATH, session_name, 'tables')); end
@@ -508,6 +519,23 @@ raw_files = dir(filePattern);
 raw_filenames = {raw_files.name}.';
 nevnames = cellfun(@(q) q(1:end-4), raw_filenames, 'uni', 0);
 raw_filepaths = arrayfun(@(x) fullfile(x.folder, x.name), raw_files, 'uni', 0);
+
+% Each recording needs both a .ns5 and a .nev: skip any that only has one of them
+has_nev = cellfun(@(q) isfile([q(1:end-4), '.nev']), raw_filepaths);
+for i = find(~has_nev(:))'
+    warning('PROCESS_RECORDING:noNev', 'Skipping %s: it has a .ns5 but no .nev.', nevnames{i});
+end
+nev_files = dir([filePattern(1:end-4), '.nev']);
+for i = 1:numel(nev_files)
+    if ~isfile(fullfile(nev_files(i).folder, [nev_files(i).name(1:end-4), '.ns5']))
+        warning('PROCESS_RECORDING:noNs5', 'Skipping %s: it has a .nev but no .ns5.', nev_files(i).name(1:end-4));
+    end
+end
+nevnames = nevnames(has_nev);
+raw_filepaths = raw_filepaths(has_nev);
+if isempty(nevnames)
+    error('PROCESS_RECORDING:noFiles', 'No recordings with both a .ns5 and a .nev found in %s', fileparts(filePattern));
+end
 
 % Sort files chronologically by their recording start time (not filename)
 nsx_hdrs = cellfun(@(q) read_nsx(q,'readdata',false), raw_filepaths, 'uni', 0);

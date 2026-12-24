@@ -16,6 +16,7 @@ from spikeinterface.extractors import get_neo_streams, read_spikeglx
 from spikeinterface.preprocessing import apply_preprocessing_pipeline
 from spikeinterface.core.motion import Motion
 from spikeinterface.core import get_noise_levels
+from .path_utils import get_peaks_path
 import spikeinterface.widgets as sw
 from spikeinterface.widgets import UnitSummaryWidget
 
@@ -113,8 +114,9 @@ def pick_random_peaks(n_peaks, max_peaks=1_000_000):
     return np.sort(np.random.default_rng(0).choice(n_peaks, max_peaks, replace=False))
 
 def plot_probe_peaks(raw_recording, profile):
-    peaks = np.load(Path(profile.preprocess_path).parent / "peaks.npy", allow_pickle=True)
-    peak_locations = np.load(Path(profile.preprocess_path).parent / "peak_locations.npy", allow_pickle=True)
+    peaks_folder = get_peaks_path(profile.preprocess_path, profile.protocol['motion_correction'])
+    peaks = np.load(peaks_folder / "peaks.npy", allow_pickle=True)
+    peak_locations = np.load(peaks_folder / "peak_locations.npy", allow_pickle=True)
 
     # Draw a random subset, with darker points to make up for there being fewer of them
     idx = pick_random_peaks(len(peaks))
@@ -181,8 +183,9 @@ def plot_motion_correction_traces(raw_recording, profile):
     time_bins = np.load(profile.preprocess_path / 'time_bins.npy')
     depth_bins = np.load(profile.preprocess_path / 'depth_bins.npy')
 
-    peaks = np.load(Path(profile.preprocess_path).parent / "peaks.npy", allow_pickle=True)
-    peak_locations = np.load(Path(profile.preprocess_path).parent / "peak_locations.npy", allow_pickle=True)
+    peaks_folder = get_peaks_path(profile.preprocess_path, profile.protocol['motion_correction'])
+    peaks = np.load(peaks_folder / "peaks.npy", allow_pickle=True)
+    peak_locations = np.load(peaks_folder / "peak_locations.npy", allow_pickle=True)
 
     # medicine draws 1 in 30 peaks by default. Keep that, but never draw more than 1 million
     idx = pick_random_peaks(len(peaks), max_peaks=min(1_000_000, len(peaks) // 30))

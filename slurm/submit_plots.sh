@@ -209,6 +209,7 @@ EOF
 #EOF
 
 ####################################################################
+bash slurm/share_with_lab.sh "$SESSION"
 echo "DONE"
 crc-job-stats
 

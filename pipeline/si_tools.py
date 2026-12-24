@@ -11,7 +11,7 @@ import math
 from scipy.signal import savgol_filter
 from scipy.ndimage import gaussian_filter1d
 
-from .path_utils import print_time
+from .path_utils import print_time, get_peaks_path, save_params
 from spikeinterface.core import set_global_job_kwargs, BaseRecording
 from spikeinterface.extractors import get_neo_streams, read_spikeglx
 from spikeinterface.preprocessing import apply_preprocessing_pipeline, bandpass_filter, compute_motion
@@ -28,11 +28,13 @@ def load_or_compute_peaks(preprocess_path, recording, protocol):
     cpus = int(os.environ.get("SLURM_CPUS_PER_TASK", "8"))
     job_kwargs = dict(chunk_duration="2s", n_jobs=int(cpus - 1), progress_bar=True)
 
-    peaks_path = Path(preprocess_path).parent / "peaks.npy"
-    peak_locs_path = Path(preprocess_path).parent / "peak_locations.npy"
+    peaks_folder = get_peaks_path(preprocess_path, protocol)
+    peaks_path = peaks_folder / "peaks.npy"
+    peak_locs_path = peaks_folder / "peak_locations.npy"
+    params_path = peaks_folder / "params.json"   # written last, so it means both files are complete
 
-    if peaks_path.exists() and peak_locs_path.exists():
-        print("Loading existing peaks and peak locations.")
+    if params_path.exists():
+        print("Loading existing peaks and peak locations (same detection and localization settings).")
         peaks = np.load(peaks_path, allow_pickle=True)
         peak_locations = np.load(peak_locs_path, allow_pickle=True)
     else:
@@ -40,8 +42,10 @@ def load_or_compute_peaks(preprocess_path, recording, protocol):
         peaks = detect_peaks(recording=recording, **protocol['detect_kwargs'], **job_kwargs)
         peak_locations = localize_peaks(recording, peaks, **protocol['localize_peaks_kwargs'], **job_kwargs)
         
+        os.makedirs(peaks_folder, exist_ok=True)
         np.save(peaks_path, peaks)
         np.save(peak_locs_path, peak_locations)
+        save_params(params_path, {key: protocol[key] for key in ("detect_kwargs", "localize_peaks_kwargs")})
         print_time(f"{len(peaks)} peaks found and saved")
 
     return peaks, peak_locations

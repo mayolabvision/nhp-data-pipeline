@@ -83,6 +83,17 @@ def get_motion_hash(motion_params: dict):
 
     return pp_hash, params_hash, motion_params['preprocessing'], full_params
 
+def get_peaks_path(preprocess_path: Path, motion_params: dict):
+    """
+    Folder for the detected peaks and their locations. Each set of detection and localization
+    settings gets its own, so protocols share peaks only when those settings are the same.
+    """
+    settings = {key: motion_params.get(key, {}) for key in ("detect_kwargs", "localize_peaks_kwargs")}
+    settings_str = json.dumps(settings, sort_keys=True)
+    settings_hash = hashlib.md5(settings_str.encode('utf-8')).hexdigest()
+
+    return Path(preprocess_path).parent / f"peaks_{settings_hash}"
+
 def get_trim_hash(motion_params: dict):
     drift_preset = motion_params['estimate_motion_kwargs']['method']
     drift_preset = drift_preset.split("_")[0] if "dredge" in drift_preset else drift_preset

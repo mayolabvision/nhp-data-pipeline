@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --nodes=1
-#SBATCH --time=0-08:00:00
+#SBATCH --time=0-23:59:59
 #SBATCH --cluster=smp
 #SBATCH --partition=smp
 #SBATCH --ntasks-per-node=1
@@ -52,5 +52,6 @@ run_preprocess(
 echo "======================================================"
 
 #################################################################
+bash slurm/share_with_lab.sh "$SESSION"
 date +"[%H:%M:%S] DONE"
 crc-job-stats

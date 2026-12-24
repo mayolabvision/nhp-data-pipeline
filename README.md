@@ -152,7 +152,8 @@ nhp-data-pipeline/
 │   ├── submit_postprocess.sh # SLURM: postprocessing + metrics
 │   ├── submit_widgets.sh     # SLURM: SpikeInterface widgets
 │   ├── submit_plots.sh       # SLURM: summary figures
-│   └── submit_matlabTbl.sh   # SLURM: MATLAB table compilation
+│   ├── submit_matlabTbl.sh   # SLURM: MATLAB table compilation
+│   └── share_with_lab.sh     # Gives the lab's group access to a session's files
 ├── examples/
 │   ├── protocols/            # Example protocol JSON files
 │   ├── metadata/             # Example session metadata files
@@ -184,6 +185,8 @@ sbatch slurm/submit_matlabTbl.sh <SESSION> <PROTOCOL>
 ```
 
 The SLURM settings for each stage (cores, GPUs, time) are in its script in `slurm/`.
+
+Each stage ends by giving the lab's group read and write access to the session's folders on `/ix1` and `/vast` (`slurm/share_with_lab.sh`).
 
 ---
 
