@@ -509,6 +509,7 @@ allCols = {};
 for k = 1:numel(tbl_parts)
     allCols = union(allCols, tbl_parts{k}.Properties.VariableNames, 'stable');
 end
+allCols = allCols(:)'; % must be a row: union can return a column, and 'for c = allCols' then only runs once
 
 for c = allCols
     col = c{1};
