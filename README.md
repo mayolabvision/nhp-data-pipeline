@@ -166,7 +166,7 @@ nhp-data-pipeline/
 
 ## Cluster Setup
 
-All jobs run on the **University of Pittsburgh H2P CRC cluster**. Raw data, tables and figs live at `/ix1/pmayo/lab_NHPdata/`. Neuropixel processing files live at `/vast/pmayo/lab_NHPdata/` (`PROCESSED_DATA_PATH` in `config.py`). The conda environment is at `/ix1/pmayo/envs/NHPipe`.
+All jobs run on the **University of Pittsburgh H2P CRC cluster**. Raw data, tables and figs live at `/ix1/pmayo/lab_NHPdata/`. Neuropixel processing files live at `/vast/pmayo/lab_NHPdata/` (`PROCESSED_DATA_PATH` in `config.py`). The conda environment is at `/vast/pmayo/envs/NHPipe`.
 
 To submit a full pipeline run for a session, run these from the repository folder, waiting for each stage to finish before starting the next. `submit_pipeline.sh` reads `metadata.json` and starts one job per probe:
 

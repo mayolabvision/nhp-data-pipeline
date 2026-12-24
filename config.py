@@ -1,6 +1,6 @@
 from pathlib import Path
 
-ENV_PATH = "/ix1/pmayo/envs/NHPipe"
+ENV_PATH = "/vast/pmayo/envs/NHPipe"
 PROTOCOLS_PATH = "/ix1/pmayo/protocols"
 PROBES_PATH = "/ix1/pmayo/probes"
 
