@@ -51,7 +51,7 @@ Runs **Kilosort 4** (via SpikeInterface) on the recording saved by preprocessing
 ### 4. Postprocessing — `slurm/submit_postprocess.sh`
 Builds a SpikeInterface `SortingAnalyzer` from the sorting output. Computes waveforms, templates, principal components, correlograms, and unit quality metrics. Saves a protocol-to-hash mapping for downstream tracking.
 
-> Runs on: **SMP cluster** (8 CPUs)
+> Runs on: **SMP cluster, smp partition** (32 CPUs, 200 GB)
 
 ### 5. Visualization — `slurm/submit_widgets.sh` / `slurm/submit_plots.sh`
 Generates summary figures and SpikeInterface widgets for quality review, including probe motion traces, noise levels, preprocessing steps, and per-unit plots.
@@ -59,7 +59,7 @@ Generates summary figures and SpikeInterface widgets for quality review, includi
 ### 6. MATLAB Table Compilation — `slurm/submit_matlabTbl.sh`
 Final stage. Runs `PROCESS_RECORDING.m` to parse sorting output and behavior data into a unified `.mat` table per session. Handles spike time binning, event alignment, LFP extraction, sync pulse matching (Ripple ↔ Neuropixel), and task-specific formatting.
 
-> Runs on: **SMP cluster, high-mem partition** (32 CPUs, MATLAB R2023a)
+> Runs on: **SMP cluster, smp partition** (8 CPUs, 200 GB, MATLAB R2023a)
 
 ---
 

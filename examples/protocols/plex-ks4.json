@@ -41,7 +41,6 @@
         "templates": {
             "operators": ["average", "median", "std"]
         },
-        "amplitude_scalings": {},
         "spike_amplitudes": {},
         "spike_locations": {},
         "template_metrics": {

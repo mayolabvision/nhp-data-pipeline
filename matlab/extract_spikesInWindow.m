@@ -43,7 +43,9 @@ Fs = p.Results.Fs;
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-sorting = load_sortingOutputs(si_path);
+% Only these two files are needed; load_sortingOutputs would read several GB more
+sorting = load(fullfile(si_path, 'spike_times.mat'), 'spike_times');
+sorting.spike_clusters = getfield(load(fullfile(si_path, 'spike_clusters.mat'), 'spike_clusters'), 'spike_clusters');
 
 spike_times_sec = double(sorting.spike_times) ./ Fs;
 spike_clusters = double(sorting.spike_clusters);

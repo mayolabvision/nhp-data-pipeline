@@ -1,10 +1,11 @@
 #!/bin/bash -l
 #SBATCH --nodes=1
-#SBATCH --time=0-04:59:00
+#SBATCH --time=0-23:59:59
 #SBATCH --cluster=smp
-#SBATCH --partition=high-mem
+#SBATCH --partition=smp
 #SBATCH --ntasks-per-node=1
-#SBATCH --cpus-per-task=32
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=200G
 #SBATCH --job-name=matlab
 #SBATCH --error=/ix1/pmayo/outfiles/out_%A.out
 #SBATCH --output=/ix1/pmayo/outfiles/out_%A.out
@@ -49,12 +50,18 @@ from main_pipeline import profile_to_mat
 
 sorter_path, short_path = profile_to_mat('${SESSION}', protocol='${PROTOCOL}.json')
 print(sorter_path, short_path)
-")
+" | tail -n 1)
 
     SORTER_HASH=$(echo "$RESULT" | awk '{print $1}')
     SHORT_HASH=$(echo "$RESULT" | awk '{print $2}')
 
     echo "SORTER_HASH = '$SORTER_HASH'"
+
+    # Without this, MATLAB would save a table with no spikes ('None' is fine: no sorting in this protocol)
+    if [ -z "$SORTER_HASH" ]; then
+        echo "Could not get the sorting folder from protocol '$PROTOCOL', so no table was made."
+        exit 1
+    fi
 fi
 
 #################################################################
@@ -84,3 +91,5 @@ EOF
 
 #################################################################
 bash slurm/share_with_lab.sh "$SESSION"
+
+crc-job-stats
