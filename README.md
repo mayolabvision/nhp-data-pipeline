@@ -57,9 +57,14 @@ Builds a SpikeInterface `SortingAnalyzer` from the sorting output. Computes wave
 Generates summary figures and SpikeInterface widgets for quality review, including probe motion traces, noise levels, preprocessing steps, and per-unit plots.
 
 ### 6. MATLAB Table Compilation — `slurm/submit_matlabTbl.sh`
-Final stage. Runs `PROCESS_RECORDING.m` to parse sorting output and behavior data into a unified `.mat` table per session. Handles spike time binning, event alignment, LFP extraction, sync pulse matching (Ripple ↔ Neuropixel), and task-specific formatting.
+Runs `PROCESS_RECORDING.m` to parse sorting output and behavior data into a unified `.mat` table per session. Handles spike time binning, event alignment, LFP extraction, sync pulse matching (Ripple ↔ Neuropixel), and task-specific formatting.
 
 > Runs on: **SMP cluster, smp partition** (8 CPUs, 200 GB, MATLAB R2023a)
+
+### 7. Behavior Plots — `slurm/submit_behavPlots.sh`
+Loads the finished table, finds which tasks were run, and saves behavior figures in `figs/behavior/`. For now this is one figure, `session_trialOutcomes.png`: a pie chart per task with the percent of trials that ended in each result (CORRECT, BROKE_FIX, ...). The plotting functions (`ia_*.m`) are in the helperfunctions repository.
+
+> Runs on: **SMP cluster, smp partition** (4 CPUs, 200 GB, MATLAB R2023a)
 
 ---
 
@@ -153,6 +158,7 @@ nhp-data-pipeline/
 │   ├── submit_widgets.sh     # SLURM: SpikeInterface widgets
 │   ├── submit_plots.sh       # SLURM: summary figures
 │   ├── submit_matlabTbl.sh   # SLURM: MATLAB table compilation
+│   ├── submit_behavPlots.sh  # SLURM: behavior plots from the table
 │   └── share_with_lab.sh     # Gives the lab's group access to a session's files
 ├── examples/
 │   ├── protocols/            # Example protocol JSON files
@@ -182,6 +188,9 @@ bash submit_pipeline.sh postprocess <SESSION> <PROTOCOL>
 
 # 4. Compile MATLAB table (one job for all probes)
 sbatch slurm/submit_matlabTbl.sh <SESSION> <PROTOCOL>
+
+# 5. Behavior plots (needs the finished table)
+sbatch slurm/submit_behavPlots.sh <SESSION> <PROTOCOL>
 ```
 
 The SLURM settings for each stage (cores, GPUs, time) are in its script in `slurm/`.

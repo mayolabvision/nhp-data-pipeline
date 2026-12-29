@@ -970,8 +970,9 @@ function data_to_cluster {
 #   2. SPIKE SORTING  (gpu partition, needs a GPU for the sorter)
 #   3. POSTPROCESSING (smp partition, CPU)
 #   4. MATLAB TABLE   (smp partition, CPU)
-#   5. PLOTS          (smp partition, CPU) - run once per probe (0 and 1)
-# Only the matlab table runs for "behav"/"fhc" protocols, since those
+#   5. BEHAVIOR PLOTS (smp partition, CPU) - one job, every session
+#      and PLOTS      (smp partition, CPU) - run once per probe (0 and 1)
+# Only the matlab table and behavior plots run for "behav"/"fhc" protocols, since those
 # sessions have no Neuropixel probe data to preprocess/sort/postprocess/plot.
 # Stages 1-3 are submitted with submit_pipeline.sh, which starts one task per
 # probe in metadata.json. After submitting a stage, this function blocks (via
@@ -1084,7 +1085,8 @@ function submit_serial_jobs {
     Write-Host "Submitting jobs for session '$session' with protocol '$protocol'..." -ForegroundColor Cyan
 
     # "behav" and "fhc" sessions are pure behavioral/FHC recordings with no
-    # spike data to sort, so only the matlab table (stage 4) runs.
+    # spike data to sort, so only the matlab table (stage 4)
+    # and the behavior plots (stage 5) run.
     $skipSpikeSortingStages = ($protocol -in @("behav", "fhc"))
 
     if (-not $skipSpikeSortingStages) {
@@ -1210,6 +1212,23 @@ function submit_serial_jobs {
         return
     }
 
+    # ---- 5. BEHAVIOR PLOTS (smp) ----
+    # Plots that only need behavior, from the finished MATLAB table. Runs for
+    # every protocol, at the same time as PLOTS (this waits for it below).
+    Write-Host "BEHAVIOR PLOTS.........................................."
+    $behavJobId = $null
+    $submitCmd = "cd $ClusterNHPipePath ; sbatch slurm/submit_behavPlots.sh $session $protocol"
+    $submitOutput = (ssh $sshUser $submitCmd) -join "`n"
+
+    if ($submitOutput -match 'Submitted batch job (\d+)') {
+        $behavJobId = $matches[1]
+        Write-Host "Submitted job ID: $behavJobId" -ForegroundColor Green
+    } else {
+        # The other plots don't need this one, so keep going
+        Write-Host "Failed to parse job ID from submission output:" -ForegroundColor Red
+        Write-Host $submitOutput
+    }
+
     if (-not $skipSpikeSortingStages) {
         # ---- 5. PLOTS (smp) ----
         # Runs submit_plots.sh once per probe (0 and 1) on the smp partition
@@ -1253,6 +1272,11 @@ function submit_serial_jobs {
         set_cluster_permissions -remoteDirLinux $remoteDirLinux
     } else {
         Write-Host "Skipping PLOTS for protocol '$protocol'." -ForegroundColor Yellow
+    }
+
+    if ($behavJobId) {
+        Wait-ForJobCompletion -jobId $behavJobId -sshUser $sshUser -partition "smp" -requireSuccess $false | Out-Null
+        set_cluster_permissions -remoteDirLinux $remoteDirLinux
     }
 
     Write-Host "All jobs completed for session '$session'!" -ForegroundColor Green
