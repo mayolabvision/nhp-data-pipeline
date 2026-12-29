@@ -53,8 +53,20 @@ Builds a SpikeInterface `SortingAnalyzer` from the sorting output. Computes wave
 
 > Runs on: **SMP cluster, smp partition** (32 CPUs, 200 GB)
 
-### 5. Visualization — `slurm/submit_widgets.sh` / `slurm/submit_plots.sh`
-Generates summary figures and SpikeInterface widgets for quality review, including probe motion traces, noise levels, preprocessing steps, and per-unit plots.
+### 5. Sorting Plots — `slurm/submit_sortingPlots.sh`
+Plots sorting quality from the `SortingAnalyzer` (no recording or MATLAB table needed), with the clusters shared over all cores:
+
+- `sorting_summary.png`: the whole probe (drift map, firing rate and amplitude stability, template similarity, quality metrics)
+- `sorting_waveforms.png`: mean waveform of every cluster
+- `clusters/clust0001_sorting.png`: one page per cluster (waveforms and their stability, amplitudes, firing rate, autocorrelogram, isolation, metrics)
+
+```bash
+bash submit_pipeline.sh sortingPlots <SESSION> <PROTOCOL>
+```
+
+> Runs on: **SMP cluster, smp partition** (32 CPUs, 200 GB)
+
+Task plots for each cluster come from the MATLAB table (stage 6), with `slurm/submit_plots.sh`.
 
 ### 6. MATLAB Table Compilation — `slurm/submit_matlabTbl.sh`
 Runs `PROCESS_RECORDING.m` to parse sorting output and behavior data into a unified `.mat` table per session. Handles spike time binning, event alignment, LFP extraction, sync pulse matching (Ripple ↔ Neuropixel), and task-specific formatting.
@@ -138,6 +150,7 @@ nhp-data-pipeline/
 │   ├── fhc.py                # FHC/Ripple processing
 │   ├── behavior.py           # Behavior-only processing
 │   ├── si_tools.py           # SpikeInterface utilities
+│   ├── sorting_plots.py      # Sorting quality plots
 │   ├── si_plots.py           # SpikeInterface visualization
 │   ├── ks_tools.py           # Kilosort output utilities
 │   ├── path_utils.py         # Hash-based path management
@@ -155,7 +168,8 @@ nhp-data-pipeline/
 │   ├── submit_trimming.sh    # SLURM: shake trimming
 │   ├── submit_sorting.sh     # SLURM: spike sorting (GPU)
 │   ├── submit_postprocess.sh # SLURM: postprocessing + metrics
-│   ├── submit_widgets.sh     # SLURM: SpikeInterface widgets
+│   ├── submit_sortingPlots.sh # SLURM: sorting quality plots
+│   ├── submit_widgets.sh     # SLURM: SpikeInterface widgets (old)
 │   ├── submit_plots.sh       # SLURM: summary figures
 │   ├── submit_matlabTbl.sh   # SLURM: MATLAB table compilation
 │   ├── submit_behavPlots.sh  # SLURM: behavior plots from the table

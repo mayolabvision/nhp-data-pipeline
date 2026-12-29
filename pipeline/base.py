@@ -3,9 +3,11 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 import json
 import hashlib
+import os
 
 from config import RAW_DATA_PATH
 from .metadata import load_session_metadata
+from .sorting_plots import plot_sorting
 
 class RecordingProfile(ABC):
     def __init__(self, session: str, probe_id: int, protocol_path: str):
@@ -80,6 +82,19 @@ class RecordingProfile(ABC):
         """Calculate quality metrics from sorting_analyzer."""
         pass
     
+    def sorting_plots(self):
+        """Sorting quality plots for the whole probe and for each cluster (after postprocessing)."""
+        if self.analyzer_path is None:
+            print("This probe has no SpikeInterface sorting, so there is nothing to plot")
+            return
+
+        p = self.probe_id
+        title = (f"{self.session} --- {self.metadata['probe_label'][p]}   |   "
+                 f"{self.metadata['hardware_config'][p]}, {self.metadata['probe_config'][p]}: "
+                 f"depth = {self.metadata['probe_depth_mm'][p]}mm, grid hole = {self.metadata['probe_gridHole'][p]}")
+        plot_sorting(self.analyzer_path, self.sorter_path, self.metrics_path, self.figs_path, title,
+                     n_workers=int(os.environ.get("SLURM_CPUS_PER_TASK", "8")))
+
     @abstractmethod
     def post_widgets(self, job_id=0, n_chunks=1):
         """Plotting post-pipeline plots with widgets."""

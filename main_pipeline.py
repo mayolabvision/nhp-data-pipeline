@@ -112,6 +112,21 @@ def run_widgets(session, probe_id=0, protocol=None, job_id=0, n_chunks=1):
 
     return profile
 
+def run_sortingPlots(session, probe_id=0, protocol=None):
+    print_time("packages imported")
+    use_all_cores_in_workers()
+
+    profile_cls = get_recording_profile(session, probe_id)
+    profile = profile_cls(session, probe_id, Path(PROTOCOLS_PATH) / protocol)
+
+    profile.load_metadata()
+    profile.load_protocol()
+    profile.prep_session_data()
+
+    profile.sorting_plots()
+    print(f"-------------- ✓ Sorting quality plotted --------------")
+
+    return profile
 
 def profile_to_mat(session, protocol=None):
     profile_cls = get_recording_profile(session, 0)

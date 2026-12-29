@@ -15,7 +15,7 @@ from .base import RecordingProfile
 from config import RAW_DATA_PATH, PROBES_PATH
 from .path_utils import get_preprocess_hash, save_params, get_sorter_hash
 from .si_tools import save_processed_recording, get_mean_waveforms 
-from .si_tools import find_missing_extensions, add_extension_arrays_to_metrics
+from .si_tools import find_missing_extensions, add_extension_arrays_to_metrics, update_metric_names
 from .si_plots import plot_preprocessing_steps, plot_probe_peaks, plot_noise_levels, plot_analyzer_sess, plot_si_units, plot_ks_units
 from .ks_tools import convert_npy_to_mat, get_best_channels
 
@@ -195,10 +195,11 @@ class PlexonProfile(RecordingProfile):
 
         if not (Path(self.metrics_path) / "cluster_metrics666.csv").is_file():
             print(f"Computing quality metrics......................")
+            requested = update_metric_names(self.protocol['quality_metrics'])
             metrics = compute_quality_metrics(
                     analyzer,
-                    metric_names=list(self.protocol['quality_metrics'].keys()),
-                    metric_params=self.protocol['quality_metrics'])
+                    metric_names=list(requested),
+                    metric_params=requested)
 
             metrics["sess_name"] = self.metadata["sess_name"]
             metrics["monkey"] = self.metadata["monkey"]

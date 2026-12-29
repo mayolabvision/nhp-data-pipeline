@@ -16,6 +16,8 @@ from spikeinterface.core import set_global_job_kwargs, BaseRecording
 from spikeinterface.extractors import get_neo_streams, read_spikeglx
 from spikeinterface.preprocessing import apply_preprocessing_pipeline, bandpass_filter, compute_motion
 from spikeinterface.core.motion import Motion
+from spikeinterface.core.template_tools import get_template_extremum_channel
+from spikeinterface.qualitymetrics import get_quality_metric_list
 from spikeinterface.sortingcomponents.peak_detection import detect_peaks
 from spikeinterface.sortingcomponents.peak_localization import localize_peaks
 from spikeinterface.sortingcomponents.motion import estimate_motion, correct_motion_on_peaks, InterpolateMotionRecording
@@ -240,45 +242,68 @@ def save_processed_recording(recording, preprocess_path):
 
 def get_mean_waveforms(analyzer):
     """
-    Returns mean waveform on the best (first sparse) channel for each unit.
+    Returns mean waveform on the best (largest) channel for each unit.
     Output shape per unit: (n_samples,)
     """
     wf_ext = analyzer.get_extension("waveforms")
+    best_channels = get_template_extremum_channel(analyzer, outputs="index")
     mean_wfs = {}
 
     for unit_id in analyzer.unit_ids:
-        # get_waveforms_one_unit already slices to sparse channels,
-        # so axis-2 index 0 is the best channel (first in sparsity order)
+        # Only the channels near the unit are saved, in the probe's channel order
         wfs = wf_ext.get_waveforms_one_unit(unit_id)  # (n_spikes, n_samples, n_channels_sparse)
 
         if wfs is None or wfs.shape[0] == 0:
             mean_wfs[unit_id] = np.array([])
             continue
 
-        mean_wfs[unit_id] = wfs[:, :, 0].mean(axis=0)
+        if analyzer.sparsity is None:
+            best = best_channels[unit_id]
+        else:
+            saved_channels = analyzer.sparsity.unit_id_to_channel_indices[unit_id]
+            best = list(saved_channels).index(best_channels[unit_id])
+        mean_wfs[unit_id] = wfs[:, :, best].mean(axis=0)
 
     return mean_wfs
 
 
 def get_mean_templates(analyzer, operator="average"):
     """
-    Returns the mean template on the best (first sparse) channel for each unit.
+    Returns the mean template on the best (largest) channel for each unit.
     Output shape per unit: (n_samples,)
     """
     tmpl_ext = analyzer.get_extension("templates")
+    best_channels = get_template_extremum_channel(analyzer, outputs="index")
     mean_tmpls = {}
 
     for unit_id in analyzer.unit_ids:
-        # get_unit_template returns (n_samples, n_channels) on sparse channels
+        # (n_samples, n_channels), with every channel on the probe
         tmpl = tmpl_ext.get_unit_template(unit_id, operator=operator)
 
         if tmpl is None or tmpl.shape[0] == 0:
             mean_tmpls[unit_id] = np.array([])
             continue
 
-        mean_tmpls[unit_id] = tmpl[:, 0]
+        mean_tmpls[unit_id] = tmpl[:, best_channels[unit_id]]
 
     return mean_tmpls
+
+######################################################################################################
+
+def update_metric_names(quality_metrics):
+    """
+    SpikeInterface 0.104 computes l_ratio and isolation_distance together, as "mahalanobis", and
+    stops with an error if a protocol uses the old names. The output columns are still called
+    l_ratio and isolation_distance. Older versions of SpikeInterface get the protocol as it is.
+    """
+    if "mahalanobis" not in get_quality_metric_list():
+        return dict(quality_metrics)
+
+    renamed = {}
+    for name, params in quality_metrics.items():
+        name = "mahalanobis" if name in ("l_ratio", "isolation_distance") else name
+        renamed[name] = {**renamed.get(name, {}), **params}
+    return renamed
 
 ######################################################################################################
 
