@@ -971,9 +971,9 @@ function data_to_cluster {
 #   3. POSTPROCESSING (smp partition, CPU)
 #   4. MATLAB TABLE   (smp partition, CPU)
 #   5. BEHAVIOR PLOTS (smp partition, CPU) - one job, every session
-#      and PLOTS      (smp partition, CPU) - run once per probe (0 and 1)
-# Only the matlab table and behavior plots run for "behav"/"fhc" protocols, since those
-# sessions have no Neuropixel probe data to preprocess/sort/postprocess/plot.
+#      and TASK PLOTS (smp partition, CPU) - one job for all probes, at the same time
+# Stages 1-3 are skipped for "behav"/"fhc" protocols, since those sessions have no
+# Neuropixel probe data to preprocess/sort/postprocess. "behav" also skips TASK PLOTS.
 # Stages 1-3 are submitted with submit_pipeline.sh, which starts one task per
 # probe in metadata.json. After submitting a stage, this function blocks (via
 # Wait-ForJobCompletion) until that stage's job finishes on the cluster before
@@ -1086,7 +1086,7 @@ function submit_serial_jobs {
 
     # "behav" and "fhc" sessions are pure behavioral/FHC recordings with no
     # spike data to sort, so only the matlab table (stage 4)
-    # and the behavior plots (stage 5) run.
+    # and the plots (stage 5) run.
     $skipSpikeSortingStages = ($protocol -in @("behav", "fhc"))
 
     if (-not $skipSpikeSortingStages) {
@@ -1214,7 +1214,7 @@ function submit_serial_jobs {
 
     # ---- 5. BEHAVIOR PLOTS (smp) ----
     # Plots that only need behavior, from the finished MATLAB table. Runs for
-    # every protocol, at the same time as PLOTS (this waits for it below).
+    # every protocol, at the same time as TASK PLOTS (this waits for it below).
     Write-Host "BEHAVIOR PLOTS.........................................."
     $behavJobId = $null
     $submitCmd = "cd $ClusterNHPipePath ; sbatch slurm/submit_behavPlots.sh $session $protocol"
@@ -1224,59 +1224,55 @@ function submit_serial_jobs {
         $behavJobId = $matches[1]
         Write-Host "Submitted job ID: $behavJobId" -ForegroundColor Green
     } else {
-        # The other plots don't need this one, so keep going
+        # The task plots don't need this one, so keep going
         Write-Host "Failed to parse job ID from submission output:" -ForegroundColor Red
         Write-Host $submitOutput
     }
 
-    if (-not $skipSpikeSortingStages) {
-        # ---- 5. PLOTS (smp) ----
-        # Runs submit_plots.sh once per probe (0 and 1) on the smp partition
-        # to generate plots from the finished MATLAB table. Both probes are
-        # submitted right away rather than one-then-wait-then-the-other,
-        # since they run independently of each other - then this waits for
-        # both jobs to finish before the pipeline is done.
-        Write-Host "PLOTS.........................................."
+    # ---- 5. TASK PLOTS (smp) ----
+    # Plots for each cluster, picked by which tasks (xml files) are in the
+    # finished MATLAB table. One job does every probe. Skipped for "behav",
+    # since those sessions have no clusters.
+    #
+    # Nothing that goes wrong with the plots is allowed to stop the pipeline:
+    # post_rec still has to run cluster_to_server after this, to copy the tables
+    # and whatever figures did get made. So problems are only printed.
+    if ($protocol -ne "behav") {
+        Write-Host "TASK PLOTS.........................................."
+        $taskPlotsOk = $false
 
-        $plotJobIds = @()
-        $plotSubmitFailed = $false
-
-        foreach ($probe in @(0, 1)) {
-            $submitCmd = "cd $ClusterNHPipePath ; sbatch slurm/submit_plots.sh $session $probe $protocol"
-            $submitOutput = ssh $sshUser $submitCmd
+        try {
+            $submitCmd = "cd $ClusterNHPipePath ; sbatch slurm/submit_taskPlots.sh $session $protocol"
+            $submitOutput = (ssh $sshUser $submitCmd) -join "`n"
 
             if ($submitOutput -match 'Submitted batch job (\d+)') {
                 $jobId = $matches[1]
-                Write-Host "Submitted job ID: $jobId (probe $probe)" -ForegroundColor Green
-                $plotJobIds += $jobId
+                Write-Host "Submitted job ID: $jobId" -ForegroundColor Green
+                $taskPlotsOk = Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "smp"
             } else {
-                Write-Host "Failed to parse job ID from submission output for probe ${probe}:" -ForegroundColor Red
+                Write-Host "Failed to parse job ID from submission output:" -ForegroundColor Red
                 Write-Host $submitOutput
-                $plotSubmitFailed = $true
             }
+        } catch {
+            Write-Host "Error during TASK PLOTS: $_" -ForegroundColor Red
         }
 
-        if ($plotSubmitFailed) {
-            Write-Host "Aborting pipeline: failed to submit one or more PLOTS jobs for session '$session'." -ForegroundColor Red
-            return
+        if (-not $taskPlotsOk) {
+            Write-Host "TASK PLOTS had a problem (see above), so some figures may be missing. Continuing with the rest of the pipeline." -ForegroundColor Yellow
         }
-
-        # Same philosophy as the other stages: just wait for both probes'
-        # jobs to finish, don't gate on whether they succeeded.
-        foreach ($jobId in $plotJobIds) {
-            Wait-ForJobCompletion -jobId $jobId -sshUser $sshUser -partition "smp" -requireSuccess $false | Out-Null
-        }
-
-        # Fix permissions after every stage - success or failure - so whatever
-        # was produced so far stays accessible even if the pipeline stops here.
-        set_cluster_permissions -remoteDirLinux $remoteDirLinux
     } else {
-        Write-Host "Skipping PLOTS for protocol '$protocol'." -ForegroundColor Yellow
+        Write-Host "Skipping TASK PLOTS for protocol '$protocol'." -ForegroundColor Yellow
     }
 
-    if ($behavJobId) {
-        Wait-ForJobCompletion -jobId $behavJobId -sshUser $sshUser -partition "smp" -requireSuccess $false | Out-Null
+    try {
+        if ($behavJobId) {
+            Wait-ForJobCompletion -jobId $behavJobId -sshUser $sshUser -partition "smp" -requireSuccess $false | Out-Null
+        }
+
+        # Fix permissions, so whatever was produced stays accessible.
         set_cluster_permissions -remoteDirLinux $remoteDirLinux
+    } catch {
+        Write-Host "Error while finishing the plots: $_. Continuing." -ForegroundColor Yellow
     }
 
     Write-Host "All jobs completed for session '$session'!" -ForegroundColor Green

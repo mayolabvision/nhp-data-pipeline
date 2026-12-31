@@ -66,7 +66,7 @@ bash submit_pipeline.sh sortingPlots <SESSION> <PROTOCOL>
 
 > Runs on: **SMP cluster, smp partition** (32 CPUs, 200 GB)
 
-Task plots for each cluster come from the MATLAB table (stage 6), with `slurm/submit_plots.sh`.
+Task plots for each cluster come from the MATLAB table, in stage 8.
 
 ### 6. MATLAB Table Compilation — `slurm/submit_matlabTbl.sh`
 Runs `PROCESS_RECORDING.m` to parse sorting output and behavior data into a unified `.mat` table per session. Handles spike time binning, event alignment, LFP extraction, sync pulse matching (Ripple ↔ Neuropixel), and task-specific formatting.
@@ -77,6 +77,17 @@ Runs `PROCESS_RECORDING.m` to parse sorting output and behavior data into a unif
 Loads the finished table, finds which tasks were run, and saves behavior figures in `figs/behavior/`. For now this is one figure, `session_trialOutcomes.png`: a pie chart per task with the percent of trials that ended in each result (CORRECT, BROKE_FIX, ...). The plotting functions (`ia_*.m`) are in the helperfunctions repository.
 
 > Runs on: **SMP cluster, smp partition** (4 CPUs, 200 GB, MATLAB R2023a)
+
+### 8. Task Plots — `slurm/submit_taskPlots.sh`
+Loads the finished table once, finds which tasks (xml files) were run, and makes each task's plots for every cluster on every probe, with the clusters shared over all cores. Figures go to `figs/<SHORT_HASH>/<probe>/`.
+
+- `rfMapping_dots`, `rfMapping_movie`: RF map over time, in `rfmp_heatmaps/`, with one folder per set of stimulus settings (settings interleaved in one recording are separated)
+- `dirmem_withhelp`, `dirmem_withhelp_varDelays`: rasters aligned to the target and to the saccade
+- `pursuit_task`: rasters aligned to target motion and to pursuit onset
+
+To add plots for a task, edit the `TASKS` list in `ia_taskPlots.m` in the helperfunctions repository.
+
+> Runs on: **SMP cluster, smp partition** (32 CPUs, 200 GB, MATLAB R2023a)
 
 ---
 
@@ -170,9 +181,10 @@ nhp-data-pipeline/
 │   ├── submit_postprocess.sh # SLURM: postprocessing + metrics
 │   ├── submit_sortingPlots.sh # SLURM: sorting quality plots
 │   ├── submit_widgets.sh     # SLURM: SpikeInterface widgets (old)
-│   ├── submit_plots.sh       # SLURM: summary figures
+│   ├── submit_plots.sh       # SLURM: task plots (old, replaced by submit_taskPlots.sh)
 │   ├── submit_matlabTbl.sh   # SLURM: MATLAB table compilation
 │   ├── submit_behavPlots.sh  # SLURM: behavior plots from the table
+│   ├── submit_taskPlots.sh   # SLURM: task plots for every cluster from the table
 │   └── share_with_lab.sh     # Gives the lab's group access to a session's files
 ├── examples/
 │   ├── protocols/            # Example protocol JSON files
@@ -205,6 +217,9 @@ sbatch slurm/submit_matlabTbl.sh <SESSION> <PROTOCOL>
 
 # 5. Behavior plots (needs the finished table)
 sbatch slurm/submit_behavPlots.sh <SESSION> <PROTOCOL>
+
+# 6. Task plots for every cluster (needs the finished table)
+sbatch slurm/submit_taskPlots.sh <SESSION> <PROTOCOL>
 ```
 
 The SLURM settings for each stage (cores, GPUs, time) are in its script in `slurm/`.
