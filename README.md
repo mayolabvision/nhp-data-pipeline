@@ -130,7 +130,7 @@ python3 pipeline/metadata.py check --metadata-only <session_folder>   # metadata
 
 **A brand new probe type** (not `neuropixel`, `plexon` or `fhc`):
 
-1. **Metadata form** (`examples/profiles/data_windows_profile.txt`, top of the metadata form section): add the type to `$script:MetadataProbeTypes`, its hardware names to `$script:MetadataHardware` and their pattern to `$script:MetadataHardwarePattern` / `$script:MetadataHardwareHint`, and at least one config to `$script:MetadataDefaultConfigs`. Then re-copy the profile on the rig (`Copy-Item ... $PROFILE -Force` and `. $PROFILE`).
+1. **Metadata form** (`examples/profiles/data_windows_profile.txt`, top of the metadata form section): add the type to `$script:MetadataProbeTypes`, its hardware names to `$script:MetadataHardware` and their pattern to `$script:MetadataHardwarePattern` / `$script:MetadataHardwareHint`, and at least one config to `$script:MetadataDefaultConfigs`. Then re-copy the profile on the rig (pull the repo there, then run `update_profile`).
 2. **Checker** (`pipeline/metadata.py`): add the type to `KNOWN_PROBE_TYPES`. If its hardware names don't follow the `imec0`, `elecA` or `elecA_12` patterns, add a rule next to the existing ones in `validate`.
 3. **Python processing** (`pipeline/`): write a new `RecordingProfile` subclass (copy `fhc.py` or `plexon.py` as a starting point) and register it in `RECORDING_PROFILE_MAP` in `pipeline/__init__.py`, keyed by the new `probe_type`.
 4. **MATLAB** (`matlab/PROCESS_RECORDING.m`): add a branch for the new type next to the existing `neuropixel` / `plexon` / `fhc` ones.

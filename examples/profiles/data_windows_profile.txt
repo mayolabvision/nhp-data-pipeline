@@ -19,6 +19,7 @@ $ClusterProcessedPath = "mayolab@h2p.crc.pitt.edu:\vast\pmayo\lab_NHPdata\"   # 
 # Directories where code and software are stored
 $MatlabExePath = "C:\Program Files\MATLAB\R2019b\bin\matlab.exe"
 $ClusterNHPipePath = "/ix1/pmayo/nhp-data-pipeline"
+$ProfileSourcePath = "C:\Users\Rig2\Code\nhp-data-pipeline\examples\profiles\data_windows_profile.txt"   # used by update_profile
 
 # Remote ID and this machine's IP
 $sshUser = "mayolab@h2p.crc.pitt.edu"
@@ -78,6 +79,23 @@ function post_rec {
     cluster_to_server -session $fullSessionName
 
     Write-Host "========================================================="
+}
+
+# Copies this repo's version of the profile over $PROFILE and loads it in this
+# window. Pull the repo first, then just type: update_profile
+function update_profile {
+    try {
+        Copy-Item -LiteralPath $ProfileSourcePath -Destination $PROFILE -Force -ErrorAction Stop
+
+        # ". $PROFILE" in here would only last until this function ends, so the
+        # profile's functions and settings are made global instead.
+        $code = Get-Content -LiteralPath $PROFILE -Raw -ErrorAction Stop
+        $code = $code -replace '(?m)^function ', 'function global:' -replace '(?m)^\$(\w+) =', '$global:$1 ='
+        . ([scriptblock]::Create($code))
+        Write-Host "Profile updated from $ProfileSourcePath" -ForegroundColor Green
+    } catch {
+        Write-Host "Could not update the profile: $_" -ForegroundColor Red
+    }
 }
 
 ###################################################
